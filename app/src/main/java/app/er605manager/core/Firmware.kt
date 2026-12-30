@@ -32,13 +32,22 @@ data class Firmware(val version: String, val build: Int) : Comparable<Firmware> 
 
 /** A router model and hardware version, such as `ER605 v2.30`. Firmware for any other version can brick it. */
 data class Hardware(val model: String, val version: String) {
-    /** TP-Link's own download page for exactly this hardware version. */
-    val page get() = "https://support.omadanetworks.com/en/download/firmware/${model.lowercase()}/v$version/"
+    /** TP-Link's own download page for exactly this hardware version. Each country's site can offer different versions. */
+    fun page(site: Site) = "https://support.omadanetworks.com/${site.path}/download/firmware/${model.lowercase()}/v$version/"
 
     companion object {
         fun of(name: String): Hardware? =
             Regex("""(ER\d+[A-Z0-9-]*)\s+v(\d+(?:\.\d+)*)""", RegexOption.IGNORE_CASE).matchEntire(name.trim())
                 ?.let { Hardware(it.groupValues[1].uppercase(), it.groupValues[2]) }
+    }
+}
+
+enum class Site(val path: String, val label: String) {
+    Worldwide("en", "Worldwide"), India("in", "India");
+
+    companion object {
+        /** [country] is a two-letter code from the phone, such as `in`. */
+        fun of(country: String) = if (country.equals("in", ignoreCase = true)) India else Worldwide
     }
 }
 
@@ -77,11 +86,13 @@ object FirmwareSource {
         runCatching { URLDecoder.decode(name.replace("+", "%2B"), "UTF-8") }.getOrDefault(name)
 
     /**
-     * Takes the firmware out of TP-Link's zip and makes sure it's for this router. A firmware file carries a
-     * list of the products it supports. Unless that list names this exact hardware, the file isn't used.
+     * Takes the firmware out of TP-Link's zip and makes sure it's the one that was asked for. The contents are
+     * encrypted, so only the router can read which hardware they support. What can be checked is the name
+     * TP-Link gave the file, and the header around it, which has fixed markers and records the file's size.
      */
-    fun unpack(zip: ByteArray, hardware: Hardware): ByteArray {
+    fun unpack(zip: ByteArray, release: Release, hardware: Hardware): ByteArray {
         var firmware: ByteArray? = null
+        var name = ""
         try {
             ZipInputStream(zip.inputStream()).use { input ->
                 while (true) {
@@ -90,6 +101,7 @@ object FirmwareSource {
                     if (entry.isDirectory || !entry.name.endsWith(".bin", ignoreCase = true)) continue
                     if (firmware != null) throw FirmwareProblem("The download has more than one firmware file, so the app can't tell which is right.")
                     firmware = input.readBytes()
+                    name = entry.name.substringAfterLast('/')
                 }
             }
         } catch (e: FirmwareProblem) {
@@ -98,40 +110,26 @@ object FirmwareSource {
             throw FirmwareProblem("The download is damaged. Try again.")
         }
         val file = firmware ?: throw FirmwareProblem("The download has no firmware file in it.")
-        if (file.size !in MIN_SIZE..MAX_SIZE) throw FirmwareProblem("The firmware file has an unexpected size.")
-        val products = products(file)
-        if (products.isEmpty()) throw FirmwareProblem(
-            "The file came from TP-Link, but the app couldn't confirm that it's for ${hardware.model} v${hardware.version}, so it won't install it.",
+        if (!isNamed(name, release, hardware)) throw FirmwareProblem(
+            "The file inside the download is called $name. That doesn't match ${hardware.model} v${hardware.version} and " +
+                "firmware ${release.firmware.version}, so the app won't install it.",
         )
-        if (products.none { it.matches(hardware) }) throw FirmwareProblem(
-            "This file is for different hardware (${products.take(3).joinToString()}), so the app won't install it.",
+        if (file.size !in MIN_SIZE..MAX_SIZE || !hasHeader(file)) throw FirmwareProblem(
+            "The file doesn't look like complete TP-Link firmware, so the app won't install it.",
         )
         return file
     }
 
-    data class Product(val name: String, val version: String) {
-        fun matches(hardware: Hardware) = name.equals(hardware.model, ignoreCase = true) &&
-            (version == hardware.version || version == hardware.version + ".0")
+    /** Such as `ER605_un_2.4.10_20260916-rel63334_common_v2_up_2026-09-16_10.41.13.bin`, where `v2` is the hardware family. */
+    private fun isNamed(name: String, release: Release, hardware: Hardware) = release.region.isNotEmpty() && Regex(
+        Regex.escape(hardware.model) + "_" + release.region + "_" + Regex.escape(release.firmware.version) + "_" + release.firmware.build +
+            """-rel\d+_common_v""" + Regex.escape(hardware.version.substringBefore('.')) + """_up_[0-9_.-]+\.bin""",
+        RegexOption.IGNORE_CASE,
+    ).matches(name)
 
-        override fun toString() = "$name v$version"
-    }
-
-    /** Entries such as `{product_name:ER605,product_ver:2.30.0,special_id:55530000}`, with or without quotes. */
-    fun products(file: ByteArray): List<Product> {
-        val text = String(file, Charsets.ISO_8859_1)
-        val value = """["\s]*[:=]["\s]*([A-Za-z0-9.()_-]+)"""
-        val found = LinkedHashSet<Product>()
-        var at = text.indexOf("product_name")
-        while (at >= 0) {
-            val next = text.indexOf("product_name", at + 12)
-            val end = minOf(at + 300, text.length, if (next < 0) text.length else next)
-            val entry = text.substring(at, end).substringBefore('}')
-            val name = Regex("product_name$value").find(entry)?.groupValues?.get(1)
-            val version = Regex("product_ver(?:sion)?$value").find(entry)?.groupValues?.get(1)
-            if (name != null && version != null) found += Product(name, version)
-            at = next
-        }
-        return found.toList()
+    private fun hasHeader(file: ByteArray): Boolean {
+        val header = java.nio.ByteBuffer.wrap(file)
+        return header.getInt(0) == 0xA5A5A5A5.toInt() && header.getInt(0x14) == 0x5A5A5A5A && header.getInt(0x24) == file.size
     }
 
     const val MIN_SIZE = 5_000_000

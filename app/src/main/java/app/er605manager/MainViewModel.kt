@@ -1,6 +1,7 @@
 package app.er605manager
 
 import android.app.Application
+import android.telephony.TelephonyManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.er605manager.core.About
@@ -24,10 +25,12 @@ import app.er605manager.core.Release
 import app.er605manager.core.Reservation
 import app.er605manager.core.RouterClient
 import app.er605manager.core.RouterException
+import app.er605manager.core.Site
 import app.er605manager.core.Tunnel
 import app.er605manager.core.blockName
 import app.er605manager.core.with
 import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +78,7 @@ data class UiState(
     val saving: Boolean = false,
     val home: Home? = null,
     val about: About? = null,
+    val site: Site = Site.Worldwide,
     val update: UpdateCheck? = null,
     val download: Download? = null,
     /** How much of the firmware has been uploaded. Null once the router is installing it. */
@@ -98,7 +102,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState(theme = saved.theme))
+    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app))))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -167,7 +171,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.forgetPassword()
         current = null
         leave()
-        _state.update { UiState(theme = it.theme) }
+        _state.update { UiState(theme = it.theme, site = it.site) }
     }
 
     fun connect() {
@@ -253,7 +257,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
-                _state.update { UiState(theme = it.theme, error = e.message) }
+                _state.update { UiState(theme = it.theme, site = it.site, error = e.message) }
             }
             else -> _state.update {
                 it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
@@ -387,6 +391,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal var restartTime = 60_000L
     internal var askWhereToSave = true
 
+    /** Where the phone is, from its mobile network if it has one, or else its region setting. */
+    private fun country(app: Application): String =
+        app.getSystemService(TelephonyManager::class.java)?.networkCountryIso?.ifEmpty { null } ?: Locale.getDefault().country
+
+    fun chooseSite(site: Site) {
+        saved.site = site
+        _state.update { it.copy(site = site, update = null, download = null) }
+    }
+
     /** Asks TP-Link's site, because the router can't check for updates by itself. */
     fun checkForUpdate() {
         val about = _state.value.about ?: return
@@ -394,7 +407,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(update = UpdateCheck.Checking, download = null) }
             val newest = try {
-                FirmwareSource.newest(fetch(hardware.page) {}.decodeToString(), hardware)
+                FirmwareSource.newest(fetch(hardware.page(_state.value.site)) {}.decodeToString(), hardware)
             } catch (_: IOException) {
                 null
             }
@@ -417,7 +430,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = try {
                 val zip = fetch(url) { p -> _state.update { it.copy(download = Download.Running(p)) } }
-                Download.Checked(release, withContext(Dispatchers.Default) { FirmwareSource.unpack(zip, hardware) })
+                Download.Checked(release, withContext(Dispatchers.Default) { FirmwareSource.unpack(zip, release, hardware) })
             } catch (e: FirmwareProblem) {
                 Download.Failed(e.message!!)
             } catch (_: IOException) {

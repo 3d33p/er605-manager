@@ -136,6 +136,7 @@ class EndToEndTest {
         var page = ""
         var file = ByteArray(0)
         model.fetch = { url, progress ->
+            check(url.endsWith(".zip") || url == "https://support.omadanetworks.com/in/download/firmware/er605/v2.30/") { url }
             progress(0.5f)
             if (page.isEmpty()) throw java.io.IOException("offline")
             if (url.endsWith(".zip")) file else page.toByteArray()
@@ -144,6 +145,7 @@ class EndToEndTest {
         fun press(label: String) = ui.onNode(hasText(label) and hasClickAction()).performScrollTo()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         ui.onNodeWithText("Firmware update").performScrollTo().performClick()
+        press("India")
         press("Check for firmware update")
         wait("Couldn't find the newest version")
         page = "ER605(UN)_V2.30_2.4.5 Build 20260721"
@@ -156,13 +158,13 @@ class EndToEndTest {
         press("Check for firmware update")
         wait("Nothing is installed yet")
         shot("update-found")
-        file = zip("GOOD {product_name:ER605,product_ver:1.0.0}")
+        file = zip("GOOD", "v1")
         press("Download and check")
-        wait("different hardware")
+        wait("won't install it")
         shot("update-refused")
-        file = zip("BAD {product_name:ER605,product_ver:2.30.0}")
+        file = zip("BAD!", "v2")
         press("Try again")
-        wait("Made for ER605 v2.30")
+        wait("Labelled ER605 v2, UN, 2.4.11")
         ui.onNodeWithText("Install").performScrollTo().assertIsNotEnabled()
         shot("update-checked")
         press("Back up first")
@@ -188,9 +190,9 @@ class EndToEndTest {
         }
         install()
         wait("The router refused this firmware file")
-        file = zip("GOOD {product_name:ER605,product_ver:2.30.0}")
+        file = zip("GOOD", "v2")
         press("Try again")
-        wait("Made for ER605 v2.30")
+        wait("Labelled ER605 v2, UN, 2.4.11")
         ui.onNodeWithContentDescription("Back").performClick()
         ui.waitForIdle()
         install()
@@ -206,10 +208,14 @@ class EndToEndTest {
         }
     }
 
-    private fun zip(text: String) = java.io.ByteArrayOutputStream().also { out ->
+    /** The pretend router accepts or refuses the file by [mark]. */
+    private fun zip(mark: String, family: String) = java.io.ByteArrayOutputStream().also { out ->
+        val size = 5_200_000
+        val file = java.nio.ByteBuffer.allocate(size).putInt(0, 0xA5A5A5A5.toInt()).putInt(0x14, 0x5A5A5A5A).putInt(0x24, size).array()
+        mark.toByteArray().copyInto(file, 0x1040)
         java.util.zip.ZipOutputStream(out).use {
-            it.putNextEntry(java.util.zip.ZipEntry("ER605.bin"))
-            it.write(text.toByteArray().copyOf(5_200_000))
+            it.putNextEntry(java.util.zip.ZipEntry("ER605_un_2.4.11_20261112-rel1_common_${family}_up_2026-11-12_10.00.00.bin"))
+            it.write(file)
         }
     }.toByteArray()
 }

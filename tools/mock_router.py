@@ -149,7 +149,7 @@ class Router(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(b"\x01backup" + bytes(4089))
         if names == ["firmware_version", "hardware_version", "keep", "image", "operation"] and form["keep"] == b"on" \
-                and form["operation"] == b"firmware" and form["image"].startswith(b"GOOD"):
+                and form["operation"] == b"firmware" and form["image"][0x1040:].startswith(b"GOOD"):
             VERSION[0] = "2.4.11 Build 20261112 Rel.1"
             self.ok()
             Router.session = None

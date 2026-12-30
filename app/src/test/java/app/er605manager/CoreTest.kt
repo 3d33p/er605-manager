@@ -100,7 +100,8 @@ class CoreTest {
 
     @Test fun hardwareNamesAreExact() {
         assertEquals(mine, Hardware.of("ER605 v2.30"))
-        assertEquals("https://support.omadanetworks.com/en/download/firmware/er605/v2.30/", mine.page)
+        assertEquals("https://support.omadanetworks.com/en/download/firmware/er605/v2.30/", mine.page(Site.of("us")))
+        assertEquals("https://support.omadanetworks.com/in/download/firmware/er605/v2.30/", mine.page(Site.of("IN")))
         for (bad in listOf("ER605 v2.30/../../x", "../x", "", "ER605")) assertNull(bad, Hardware.of(bad))
     }
 
@@ -150,38 +151,45 @@ class CoreTest {
         }
     }.toByteArray()
 
-    private fun firmware(list: String) = ByteArray(FirmwareSource.MIN_SIZE + 1000).also { list.toByteArray().copyInto(it, 4_000_000) }
+    private val wanted = Release(Firmware("2.4.10", 20260916), "UN", null)
+    private val realName = "ER605_un_2.4.10_20260916-rel63334_common_v2_up_2026-09-16_10.41.13.bin"
+
+    /** Laid out like the real 2.4.10 file: markers, and the size at 0x24. */
+    private fun firmware(size: Int = FirmwareSource.MIN_SIZE + 13, recorded: Int = size): ByteArray =
+        java.nio.ByteBuffer.allocate(size).putInt(0, 0xA5A5A5A5.toInt()).putInt(0x14, 0x5A5A5A5A).putInt(0x24, recorded).array()
 
     private fun refused(zip: ByteArray): String {
         try {
-            FirmwareSource.unpack(zip, mine)
+            FirmwareSource.unpack(zip, wanted, mine)
         } catch (e: FirmwareProblem) {
             return e.message!!
         }
         throw AssertionError("The file was accepted")
     }
 
-    @Test fun firmwareMustNameThisHardware() {
-        val good = firmware("SupportList:\n{product_name:ER605,product_ver:2.20.0,special_id:1}\n{product_name:ER605,product_ver:2.30.0,special_id:1}")
-        assertArrayEquals(good, FirmwareSource.unpack(zip("How to upgrade.pdf" to ByteArray(9), "a/ER605.bin" to good), mine))
-        val json = firmware("""{"product_name": "ER605", "product_ver": "2.30"}""")
-        assertArrayEquals(json, FirmwareSource.unpack(zip("x.BIN" to json), mine))
+    @Test fun onlyTheRightFirmwareFileIsAccepted() {
+        val good = firmware()
+        assertArrayEquals(good, FirmwareSource.unpack(zip(realName to good, "GPL License Terms.pdf" to ByteArray(9)), wanted, mine))
+        for (wrong in listOf(
+            realName.replace("ER605", "ER7206"), realName.replace("ER605", "ER605W"), realName.replace("_un_", "_in_"),
+            realName.replace("2.4.10_", "2.4.11_"), realName.replace("20260916-", "20260917-"),
+            realName.replace("_v2_", "_v1_"), realName.replace("_v2_", "_v20_"), "firmware.bin",
+        )) assertTrue(wrong, refused(zip(wrong to good)).contains("doesn't match"))
+        val v1 = Hardware("ER605", "1.20")
+        assertThrows(FirmwareProblem::class.java) { FirmwareSource.unpack(zip(realName to good), wanted, v1) }
 
-        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605,product_ver:1.0.0}"))).contains("different hardware"))
-        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605W,product_ver:2.30.0}"))).contains("different hardware"))
-        // The name and version have to belong to the same entry.
-        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605,product_ver:1.0.0}{product_name:ER707,product_ver:2.30.0}"))).contains("different"))
-        assertTrue(refused(zip("x.bin" to firmware("ER605 v2.30"))).contains("couldn't confirm"))
-        assertTrue(refused(zip("x.bin" to good, "y.bin" to good)).contains("more than one"))
-        assertTrue(refused(zip("x.bin" to ByteArray(100))).contains("size"))
+        assertTrue(refused(zip(realName to good, "y.bin" to good)).contains("more than one"))
+        assertTrue(refused(zip(realName to firmware(recorded = 123))).contains("complete"))
+        assertTrue(refused(zip(realName to ByteArray(good.size))).contains("complete"))
+        assertTrue(refused(zip(realName to firmware(size = 1000))).contains("complete"))
         assertTrue(refused(zip("readme.txt" to ByteArray(100))).contains("no firmware"))
         assertTrue(refused(ByteArray(5000)).contains("no firmware"))
     }
 
     @Test fun damagedDownloadsAreRefused() {
-        val good = firmware("{product_name:ER605,product_ver:2.30.0}")
-        for (i in 0 until 3_000_000) good[i] = (i * 31 + i / 7).toByte()
-        val whole = zip("x.bin" to good)
+        val good = firmware()
+        for (i in 0x1000 until 3_000_000) good[i] = (i * 31 + i / 7).toByte()
+        val whole = zip(realName to good)
         assertTrue(refused(whole.copyOf(whole.size / 2)).contains("damaged"))
         val flipped = whole.clone().also { it[whole.size / 3] = (it[whole.size / 3] + 1).toByte() }
         assertTrue(refused(flipped).contains("damaged"))

@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import app.er605manager.core.Site
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -24,6 +25,11 @@ class SavedRouter(context: Context) {
     var theme: Theme
         get() = Theme.entries.find { it.name == prefs.getString("theme", null) } ?: Theme.System
         set(value) = prefs.edit { putString("theme", value.name) }
+
+    /** The TP-Link site to look for firmware on. Null until chosen. */
+    var site: Site?
+        get() = Site.entries.find { it.name == prefs.getString("site", null) }
+        set(value) = prefs.edit { putString("site", value?.name) }
 
     fun password() = secret("password")
 

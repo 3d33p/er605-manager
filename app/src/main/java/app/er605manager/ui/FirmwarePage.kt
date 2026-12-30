@@ -60,8 +60,13 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                 Note("The app doesn't recognise this hardware version, so it can't look for updates.")
                 return@Section
             }
+            Text("TP-Link site", style = MaterialTheme.typography.titleSmall)
+            if (state.download !is Download.Running && update != UpdateCheck.Checking) {
+                Choices(Site.entries.map { it.name to it.label }, setOf(state.site.name)) { model.chooseSite(Site.valueOf(it.first())) }
+            } else Note(state.site.label)
+            Note("Use the one for your country. TP-Link can offer different versions in each.")
             when (update) {
-                UpdateCheck.UpToDate -> Note("You have the newest firmware.")
+                UpdateCheck.UpToDate -> Note("You have the newest firmware on this site.")
                 UpdateCheck.Failed -> Note("Couldn't find the newest version. Check your internet connection, or look on TP-Link's page.")
                 else -> Unit
             }
@@ -69,7 +74,7 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                 model::checkForUpdate, Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 enabled = update != UpdateCheck.Checking && state.download !is Download.Running,
             ) { Text(if (update == UpdateCheck.Checking) "Checking" else "Check for firmware update") }
-            TextButton({ browser.openUri(hardware.page) }, Modifier.fillMaxWidth()) { Text("Open TP-Link's page") }
+            TextButton({ browser.openUri(hardware.page(state.site)) }, Modifier.fillMaxWidth()) { Text("Open TP-Link's page") }
         }
         if (update is UpdateCheck.Available) Section(
             "Firmware ${update.release.firmware.version}",
@@ -81,7 +86,7 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                     if (update.release.url == null) Note(
                         "The app couldn't match a download to your exact hardware, so it won't fetch one. Use TP-Link's page instead.",
                     ) else {
-                        Note("The app downloads this from TP-Link and checks that it's for ${about.hardware}. Nothing is installed yet.")
+                        Note("The app downloads this from TP-Link's page for ${about.hardware} and checks the file. Nothing is installed yet.")
                         Button(model::downloadUpdate, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                             Text(if (download == null) "Download and check" else "Try again")
                         }
@@ -92,9 +97,10 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                     LinearProgressIndicator({ download.progress }, Modifier.fillMaxWidth())
                 }
                 is Download.Checked -> {
-                    Passed("Downloaded from TP-Link's site")
+                    Passed("From TP-Link's page for ${about.hardware}")
                     Passed("Arrived complete and undamaged")
-                    Passed("Made for ${about.hardware}")
+                    Passed("Labelled ${hardware?.model} v${hardware?.version?.substringBefore('.')}, ${download.release.region}, ${download.release.firmware.version}")
+                    Note("The router checks the file again before it installs it.")
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     if (state.backedUp) Passed("Settings backed up") else {
                         Note("Save a backup before you install, in case something goes wrong.")

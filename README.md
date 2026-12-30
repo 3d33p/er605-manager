@@ -16,7 +16,7 @@ An Android app for the TP-Link ER605 router in standalone mode, with no Omada co
 - The app talks only to your router. The one exception is the firmware update page, which reads and downloads from TP-Link's site when you ask it to. There is no cloud, account or tracking.
 - The router signs its own certificate, so the app remembers it on first use and warns you if it changes.
 - The password is encrypted with a key held by Android. If the router refuses it, the app asks you again and never retries by itself, because repeated failures lock the router.
-- Firmware is only installed if it comes from TP-Link, arrives undamaged, names your exact hardware version inside the file, and you have saved a backup first. The router then runs its own check.
+- Firmware is only installed if it comes from TP-Link's page for your exact hardware version, arrives undamaged, is labelled with the right model, region, version and hardware family, and you have saved a backup first. The contents are encrypted, so the final check is the router's own.
 - The router allows one sign-in at a time, so the app signs out when you leave it.
 
 It works away from home too, over a VPN to your network.
