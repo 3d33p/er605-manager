@@ -89,6 +89,77 @@ class CoreTest {
         assertNull(Parse.tunnels(json("""[{"sid":"6"}]"""), null)[0].server)
     }
 
+    private val vpn = """[{"sid":"6","vpn_type":"wireguard","name":"Home","bindif":"WAN2","mtu":"1420","ip_pool":"10.1.0.0/24",
+        "local_ipaddr":"10.1.0.1","networktype":"local_network","local_network":"LAN","listen_port_wireguard":"51820",
+        "public_key":"${"S".repeat(44)}",".type":"server","peers":[
+        {"id":"2","sid":"7","client_name":"A","localIp":"10.1.0.2","index":"1","private_key":"${"P".repeat(44)}","preshared_key":""},
+        {"id":"3","sid":"8","client_name":"B","localIp":"10.1.0.4","index":"2"}]}]"""
+
+    @Test fun addingADeviceKeepsTheOthers() {
+        val server = WireGuard.server(json(vpn), "6")!!
+        val draft = WireGuard.draft(server, "C", json("""{"public_key":"x","private_key":"y"}""") as JsonObject)
+        assertEquals(setOf("sid", "client_name", "type", "public_key", "private_key", "status", "index"), draft.keys)
+        val trial = Grid.VpnServers.tryPeer(server, draft)["params"].asObject()
+        assertEquals(setOf("new"), trial.keys)
+        assertEquals("1", trial["new"].asObject().text("cache"))
+        val made = WireGuard.complete(server, draft, json("""{"peers":{"id":"9","localIp":"10.1.0.9"}}"""))
+        assertEquals("10.1.0.9", made.text("localIp"))
+        assertEquals("10.1.0.3", WireGuard.complete(server, draft, null).text("localIp"))
+        val sent = Grid.VpnServers.change(server, WireGuard.peers(server.raw.objects("peers") + made))["params"].asObject()
+        val new = sent["new"].asObject()
+        assertEquals(listOf("A", "B", "C"), new.objects("peers").map { it.text("client_name") })
+        assertEquals(listOf("0", "1", "2"), new.objects("peers").map { it.text("index") })
+        assertTrue(new.objects("peers").none { "id" in it })
+        assertEquals(sent["old"].asObject() - setOf("peers"), new - setOf("peers"))
+        assertFalse(".type" in new)
+    }
+
+    @Test fun deviceSettingsMatchTheServer() {
+        val server = WireGuard.server(json(vpn), "6")!!
+        val lans = listOf(Lan("LAN1", "LAN", "192.168.0.1", "255.255.255.0"), Lan("LAN2", "IoT", "192.168.1.1", "255.255.255.0"))
+        val networks = WireGuard.networks(server, lans)
+        assertEquals(listOf("10.1.0.0/24", "192.168.0.0/24"), networks)
+        assertEquals("""
+            [Interface]
+            PrivateKey = ${"P".repeat(44)}
+            Address = 10.1.0.2/32
+            MTU = 1420
+
+            [Peer]
+            PublicKey = ${"S".repeat(44)}
+            AllowedIPs = 10.1.0.0/24, 192.168.0.0/24
+            Endpoint = home.example.com:51820
+            PersistentKeepalive = 25
+        """.trimIndent() + "\n", WireGuard.config(server, "7", "home.example.com", false, networks, "1.1.1.1"))
+        assertTrue("DNS = 1.1.1.1" in WireGuard.config(server, "7", "h", true, networks, "1.1.1.1")!!)
+        assertNull(WireGuard.config(server, "8", "h", false, networks, ""))
+        assertTrue(isPrivate("100.70.1.1"))
+        assertFalse(isPrivate("203.0.113.5"))
+        assertFalse(isPrivate("home.example.com"))
+    }
+
+    @Test fun newFormsMatchTheRouterPages() {
+        assertEquals(json("""{"flag":"user","name":"n","type":"range","scope_start":"192.168.0.9","scope_end":"192.168.0.9",
+            "scope":"192.168.0.9-192.168.0.9","comment":""}"""), Change.address("n", "192.168.0.9"))
+        val limit = Change.limit(null, "n", "My TV", false, "g", 2500, NO_LIMIT, true)
+        assertEquals("2500 1000000 g ip_group My%20TV WAN_ALL", listOf("rate_max_mate", "rate_max", "ip_group", "source_type", "comment", "if_pong").joinToString(" ") { limit.text(it) })
+        val shares = listOf(Share(json("""{"wan_id":"1","name":"WAN1","weight":"1"}""") as JsonObject, "WAN1", "1"))
+        assertEquals(json("""{"global_state":"on","special_state":"off","weights":[{"wan_id":"1","name":"WAN1","weight":"3"}]}"""), Change.balance(true, false, shares, listOf("3")))
+        assertEquals(json("""{"global_state":"off","special_state":"on"}"""), Change.balance(false, true, shares, listOf("3")))
+        assertEquals(json("""{"server_iface":"LAN1","external_iface":["WAN1","WAN2"],"state":"on"}"""), Change.upnp(true, listOf("LAN1"), listOf("WAN1", "WAN2")))
+        assertEquals(json("""{"name":"r","status":"on","timing_type":"3","day_of_month":"14","day_of_week":"","hour":"4","minute":"0"}"""), Change.restart(null, "r", Every.Month, 14, 4, 0))
+    }
+
+    @Test fun speedsConvertBothWays() {
+        assertEquals(2500, kbps("2.5"))
+        assertEquals("2.5", mbps(2500))
+        assertEquals("100", mbps(100_000))
+        assertEquals("", mbps(NO_LIMIT))
+        assertEquals(NO_LIMIT, kbps(""))
+        assertNull(Check.speed("50"))
+        for (bad in listOf("0", "-1", "0.01", "2000", "x")) assertNotNull(bad, Check.speed(bad))
+    }
+
     @Test fun notesSurviveTheRoundTrip() {
         assertEquals("Tapo%20C210", escapeNote("Tapo C210"))
         assertEquals("%u20B9%E9a+b", escapeNote("₹éa+b"))

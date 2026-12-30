@@ -47,7 +47,19 @@ enum class Grid(
     DynDns("admin/dynddns", "dynddns", "key", DDNS),
     PeanutHull("admin/phddns", "phddns", "key", "$DDNS userType"),
     Comexe("admin/cmxddns", "cmxddns", "key", DDNS),
-    CustomDdns("admin/customddns", "customddns", "key", DDNS);
+    CustomDdns("admin/customddns", "customddns", "key", DDNS),
+    Limits(
+        "admin/qos", "rule", "key",
+        "name if_ping if_pong source_type network ip_group rate_max rate_max_mate mode time comment position enable " +
+            "ip_type t_ping_label t_pong_label",
+    ),
+    Addresses("admin/ipgroup", "ipscope_reservation", "key", "flag name type scope scope_mask comment"),
+    Groups("admin/ipgroup", "ipgroup_reservation", "key", "flag name rule_scope comment"),
+    Backups("admin/balance", "line_backup", "key", "master_iface slave_iface mode timeobj state t_master_label t_slave_label"),
+    Restarts(
+        "admin/reboot_schedule", "reboot_schedule", "id",
+        "id name status next_execute timing_type day_of_month day_of_week hour minute",
+    );
 
     private val fields = fields.split(" ").toSet()
 
@@ -75,6 +87,14 @@ enum class Grid(
     /** A page's on/off switch sends the remembered entry back with that one field changed. */
     fun switch(entry: Entry, field: String, on: Boolean) =
         edit(entry, old(entry).with(field to if (on) "on" else "off"))
+
+    /** Edits only the named fields and sends the rest of the remembered entry back as it was. */
+    fun change(entry: Entry, changes: JsonObject) = edit(entry, JsonObject(old(entry) + changes))
+
+    /** Asks the router to check a new WireGuard device and give it an address, without saving anything. */
+    fun tryPeer(server: Entry, peer: JsonObject) = RouterClient.request("add", buildJsonObject {
+        put("new", JsonObject(old(server) + mapOf("peers" to peer, "cache" to JsonPrimitive("1"))))
+    })
 
     fun delete(entry: Entry) = RouterClient.request("delete", buildJsonObject {
         put("key", keyOf(entry))
@@ -129,7 +149,55 @@ object Change {
         JsonObject(emptyMap()).with(
             "name" to name, "external_port" to external, "internal_port" to internal, "ipaddr" to ip,
             "protocol" to protocol, "enable" to if (enabled) "on" else "off",
-        ) + ("interface" to (wans.singleOrNull()?.let(::JsonPrimitive) ?: JsonArray(wans.map(::JsonPrimitive)))),
+        ) + ("interface" to oneOrMany(wans)),
+    )
+
+    /** [target] is a network's name, or the address group made for one device. Speeds are in Kbps. */
+    fun limit(
+        old: SpeedLimit?, name: String, label: String, network: Boolean, target: String, down: Int, up: Int, shared: Boolean,
+    ): JsonObject {
+        val form = setOf("name", "if_ping", "if_pong", "source_type", "network", "ip_group", "time", "comment", "position", "enable", "ip_type")
+        val base = old?.raw?.let { raw -> JsonObject(raw.filterKeys { it in form }) } ?: JsonObject(emptyMap()).with(
+            "if_ping" to "LAN", "if_pong" to "WAN_ALL", "network" to "", "ip_group" to "IPGROUP_ANY", "time" to "Any",
+            "position" to "", "enable" to "on", "ip_type" to "src",
+        )
+        return base.with(
+            "name" to name, "comment" to escapeNote(label.take(50)), "source_type" to if (network) "network" else "ip_group",
+            (if (network) "network" else "ip_group") to target,
+            "rate_max" to up.toString(), "rate_max_mate" to down.toString(), "mode" to if (shared) "share" else "priv",
+        )
+    }
+
+    fun address(name: String, ip: String) = JsonObject(emptyMap()).with(
+        "flag" to "user", "name" to name, "type" to "range", "scope_start" to ip, "scope_end" to ip, "scope" to "$ip-$ip", "comment" to "",
+    )
+
+    fun group(name: String, address: String) =
+        JsonObject(emptyMap()).with("flag" to "user", "name" to name, "rule_scope" to address, "comment" to "")
+
+    fun balance(on: Boolean, steady: Boolean, shares: List<Share>, weights: List<String>): JsonObject {
+        val base = JsonObject(emptyMap()).with("global_state" to if (on) "on" else "off", "special_state" to if (steady) "on" else "off")
+        // The page leaves the shares out when it turns balancing off.
+        if (!on) return base
+        return JsonObject(base + ("weights" to JsonArray(shares.mapIndexed { i, s -> s.raw.with("weight" to weights[i]) })))
+    }
+
+    fun backup(old: Backup?, primary: List<String>, backup: String, anyDown: Boolean) = JsonObject(
+        JsonObject(emptyMap()).with(
+            "state" to if (old?.enabled != false) "on" else "off", "slave_iface" to backup,
+            "mode" to if (anyDown) "fault_one" else "fault_all", "timeobj" to "Any",
+        ) + ("master_iface" to oneOrMany(primary)),
+    )
+
+    fun upnp(on: Boolean, networks: List<String>, wans: List<String>) = JsonObject(
+        mapOf("server_iface" to oneOrMany(networks), "external_iface" to oneOrMany(wans), "state" to JsonPrimitive(if (on) "on" else "off")),
+    )
+
+    fun restart(old: Restart?, name: String, every: Every, day: Int, hour: Int, minute: Int) = JsonObject(emptyMap()).with(
+        "name" to name, "status" to if (old?.enabled != false) "on" else "off", "timing_type" to every.code,
+        "day_of_month" to if (every == Every.Month) day.toString() else "",
+        "day_of_week" to if (every == Every.Week) day.toString() else "",
+        "hour" to hour.toString(), "minute" to minute.toString(),
     )
 }
 

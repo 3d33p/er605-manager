@@ -43,6 +43,8 @@ sealed class RouterException(message: String) : IOException(message) {
             else -> "The router refused the request (code $code)."
         },
     )
+    /** The router said yes, but reading the page back shows something else. */
+    class NotKept(message: String) : RouterException(message)
     class Unexpected(detail: String) : RouterException("The router sent an answer the app doesn't understand ($detail).")
 }
 
@@ -119,7 +121,8 @@ class RouterClient(private val host: String, private val pin: String?) {
         return done
     }
 
-    suspend fun read(path: String, form: String): JsonElement? = locked { send(path, form, request("get")).result() }
+    suspend fun read(path: String, form: String, params: JsonObject? = null): JsonElement? =
+        locked { send(path, form, request("get", params)).result() }
 
     /** Reads a page that some firmware versions or models don't have. */
     suspend fun readIfPresent(path: String, form: String): JsonElement? = try {

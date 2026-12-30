@@ -45,7 +45,6 @@ import app.er605manager.core.*
 @Composable
 fun MorePage(state: UiState, model: MainViewModel, open: (Page) -> Unit) {
     var askReboot by remember { mutableStateOf(false) }
-    var askSignOut by remember { mutableStateOf(false) }
     val firmware = Firmware.installed(state.about?.firmware.orEmpty())?.version.orEmpty()
     val newer = (state.update as? UpdateCheck.Available)?.release?.firmware?.version
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp)) {
@@ -56,36 +55,23 @@ fun MorePage(state: UiState, model: MainViewModel, open: (Page) -> Unit) {
             },
             { ListRow("Backup", "Save the router's settings to a file", it, R.drawable.ic_save, onClick = { open(Page.Backup) }) { Arrow() } },
             { ListRow("Restart router", "Up for ${duration(state.home?.uptime ?: 0)}", it, R.drawable.ic_restart, onClick = { if (state.canEdit) askReboot = true }) },
+            { ListRow("Scheduled restarts", "Restart by itself at a set time", it, R.drawable.ic_schedule, onClick = { open(Page.Restarts) }) { Arrow() } },
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { rows.forEachIndexed { i, row -> row(groupShape(i, rows.size)) } }
         GroupTitle("Network tools")
-        ListRow("Port forwarding", "Reach a device at home from the internet", groupShape(0, 1), R.drawable.ic_ports, onClick = { open(Page.Ports) }) { Arrow() }
-        GroupTitle("App")
-        Section("Theme") {
-            Choices(
-                listOf(Theme.System.name to "Same as phone", Theme.Light.name to "Light", Theme.Dark.name to "Dark"),
-                setOf(state.theme.name),
-            ) { model.setTheme(Theme.valueOf(it.first())) }
-        }
-        Section("Account", Modifier.padding(top = 12.dp)) {
-            Detail("Signed in to", model.saved.host)
-            Detail("App version", BuildConfig.VERSION_NAME)
-            OutlinedButton({ askSignOut = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                AppIcon(R.drawable.ic_signout)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign out")
-            }
-        }
+        val tools = listOf<@Composable (Shape) -> Unit>(
+            { ListRow("Speed limits", "Cap a network or a device", it, R.drawable.ic_speed, onClick = { open(Page.Limits) }) { Arrow() } },
+            { ListRow("Load balancing and failover", "Use your connections together, or keep one in reserve", it, R.drawable.ic_balance, onClick = { open(Page.Balance) }) { Arrow() } },
+            { ListRow("UPnP", "Let apps and consoles open ports", it, R.drawable.ic_upnp, onClick = { open(Page.Upnp) }) { Arrow() } },
+            { ListRow("Port forwarding", "Reach a device at home from the internet", it, R.drawable.ic_ports, onClick = { open(Page.Ports) }) { Arrow() } },
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { tools.forEachIndexed { i, row -> row(groupShape(i, tools.size)) } }
     }
     if (askReboot) Confirm(
         "Restart the router?", "Everyone loses internet and network access for about two minutes.", "Restart", danger = true,
     ) {
         askReboot = false
         if (it) model.reboot()
-    }
-    if (askSignOut) Confirm("Sign out?", "The app forgets your password. You can sign in again any time.", "Sign out") {
-        askSignOut = false
-        if (it) model.signOut()
     }
 }
 

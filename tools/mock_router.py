@@ -3,7 +3,7 @@
 
 Sign in with admin / test-password. All names and addresses are made up.
 """
-import http.server, json, re, ssl, subprocess, sys, tempfile, threading, time
+import base64, hashlib, http.server, json, re, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, quote
 
 BOOT = time.time() - 718000
@@ -38,6 +38,15 @@ def reservation(i, n, ip, note, port):
             "dhcp_option_bind": "off", "enable": "on", "interface": port}
 
 
+def fake_key(seed):
+    return base64.b64encode(hashlib.sha256(seed.encode()).digest()).decode()
+
+
+def peer(i, name, host):
+    return {"id": str(i), "sid": str(1000 + i), "client_name": name, "localIp": "10.1.0.%d" % host, "status": "on", "type": "auto",
+            "index": str(i - 1), "public_key": fake_key("pub" + name), "private_key": fake_key(name), "preshared_key": ""}
+
+
 GRIDS = {
     "admin/dhcps?form=lan": [lan(1, "LAN", "192.168.0", "1440", "100", "199", "192.168.0.1"),
                              lan(2, "IoT", "192.168.1", "120", "50", "199", "1.1.1.1")],
@@ -54,15 +63,20 @@ GRIDS = {
     "admin/wireguard?form=wireguard": [
         {"id": "1", "sid": "22", "name": "Home", "local_ipaddr": "10.1.0.1", "listen_port": "51820", "status": "on",
          "private_key": "not-a-real-key", "rx": "16.4 KiB", "tx": "22.4 MiB"}],
-    "admin/wireguard?form=peers": [
-        {"id": "1", "client_name": "Phone", "localIp": "10.1.0.2", "status": "on",
-         "last_handshake": " 2 minutes, 4 seconds ago"},
-        {"id": "2", "client_name": "Laptop", "localIp": "10.1.0.3", "status": "on",
-         "last_handshake": " 3 days, 18 hours, 56 minutes, 23 seconds ago"}],
+    "admin/wireguard?form=peers": [],
     "admin/vpn_server?form=vpn_server": [
         {"sid": "11", "name": "Old_server", "vpn_type": "l2tp", "status": "off", "users": ["a"]},
         {"sid": "22", "name": "Home", "vpn_type": "wireguard", "status": "on", "listen_port_wireguard": "51820",
-         "private_key": "not-a-real-key", "peers": [{"client_name": "Phone"}], ".type": "hidden"}],
+         "private_key": "not-a-real-key", "public_key": fake_key("server"), "bindif": "WAN1", "mtu": "1420", "ip_pool": "10.1.0.0/24",
+         "local_ipaddr": "10.1.0.1", "networktype": "local_network", "local_network": "LAN", ".type": "hidden",
+         "peers": [peer(1, "Phone", 2), peer(2, "Laptop", 3)]}],
+    "admin/qos?form=rule": [],
+    "admin/ipgroup?form=ipscope_reservation": [{"flag": "system", "name": "IP_LAN", "type": "mask", "scope_mask": "192.168.0.0/24"}],
+    "admin/ipgroup?form=ipgroup_reservation": [{"flag": "system", "name": "IPGROUP_ANY", "rule_scope": ["IP_LAN"]}],
+    "admin/balance?form=line_backup": [
+        {"state": "off", "slave_iface": "WAN1", "t_master_label": ["WAN/LAN2"], "master_iface": ["WAN2"], "t_slave_label": "WAN1",
+         "timeobj": "--", "mode": "fault_all", "submode": "all"}],
+    "admin/reboot_schedule?form=reboot_schedule": [],
     "admin/mac_filter?form=black_list": [],
     "admin/customddns?form=customddns": [
         {"name": "home", "domain": "home.example.com", "interface": "WAN1", "t_label": "WAN1",
@@ -72,7 +86,9 @@ GRIDS = {
 HIDDEN = {
     "admin/dhcps?form=lan": ("vlanid", {"maxleases", "allowInternetAccess"}),
     "admin/dhcps?form=reservation": ("id", {"id"}),
-    "admin/vpn_server?form=vpn_server": ("key", {".type"}),
+    "admin/vpn_server?form=vpn_server": ("key", {".type", "local_ipaddr"}),
+    "admin/balance?form=line_backup": ("key", {"submode"}),
+    "admin/reboot_schedule?form=reboot_schedule": ("id", {"id"}),
 }
 LEASES = [(1, "ap", "192.168.0.2"), (2, "server", "192.168.0.5"), (4, "Pixel-9", "192.168.0.118"),
           (5, "Work-laptop", "192.168.0.101"), (3, "C210", "192.168.1.21"), (6, "Living-room-TV", "192.168.1.60"),
@@ -96,6 +112,11 @@ def fixed():
         "admin/sys_status?form=all_usage": {"cpu_usage": {"core1": 7, "core2": 12}, "mem_usage": {"mem": 33},
                                             "cpu_log": {"core1": cpu(1), "core2": cpu(2)}},
         "admin/mac_filter?form=mode": FILTER,
+        "admin/balance?form=interface": [{"interface": "WAN1", "t_label": "WAN1", "balance": "1"},
+                                         {"interface": "WAN2", "t_label": "WAN/LAN2", "balance": "1"}],
+        "admin/upnp?form=server_rule": [{"serviceName": "Game%20console", "protocal": "udp", "internalClient": "192.168.0.101",
+                                         "externalPort": "3074", "internalPort": "3074"}],
+        **FORMS,
         "admin/switch?form=state": [{"port": str(i), "state": "connected" if i < 5 else "disconnected",
                                      "speed": {1: "1000M", 4: "100M"}.get(i, "1000M") if i < 5 else "---"} for i in range(1, 6)],
         "admin/time?form=settings": {"run": int(time.time() - BOOT)},
@@ -105,6 +126,14 @@ def fixed():
 
 
 FILTER = {"enable": "off", "filter_mode": "black", "interfaces": ["ALL"], "host_mac": mac(1)}
+FORMS = {
+    "admin/qos?form=global": {"qos_enable": "off", "threshold_enable": "off", "qos_threshold": "0"},
+    "admin/balance?form=load_balance": {"global_state": "on", "special_state": "on", "weights": [
+        {"is_virtual": "0", "wan_id": "1", "name": "WAN1", "weight": "1"},
+        {"is_virtual": "0", "wan_id": "2", "name": "WAN/LAN2", "weight": "1"}]},
+    "admin/upnp?form=upnp_global": {"state": "off", "external_iface": {}, "server_iface": ["LAN1"]},
+}
+SEEN = {"Phone": " 2 minutes, 4 seconds ago", "Laptop": " 3 days, 18 hours, 56 minutes, 23 seconds ago"}
 VERSION = ["2.4.5 Build 20260721 Rel.1"]
 
 
@@ -190,7 +219,12 @@ class Router(http.server.BaseHTTPRequestHandler):
         if page == "admin/firmware?form=config" and method == "reboot":
             Router.session = None
             return self.ok()
+        if page == "admin/vpn_server?form=private_key_client" and params.get("bindif") == "WAN1":
+            return self.ok({"private_key": fake_key("new"), "public_key": fake_key("pubnew")})
         if method == "get":
+            if page.endswith("form=peers"):
+                server = GRIDS["admin/vpn_server?form=vpn_server"][1]
+                return self.ok([dict(p, last_handshake=SEEN.get(p["client_name"], "0"), rx="1.0 KiB", tx="7.8 MiB") for p in server["peers"]])
             if page in GRIDS:
                 return self.ok(GRIDS[page], others={"max_rules": 64})
             data = fixed()
@@ -198,6 +232,17 @@ class Router(http.server.BaseHTTPRequestHandler):
         if page == "admin/mac_filter?form=mode" and method == "set" and set(params) == {"enable", "filter_mode", "interfaces"}:
             FILTER.update(params, interfaces=[params["interfaces"]])
             return self.ok()
+        if page in FORMS and method == "set":
+            wanted = set(FORMS[page]) - ({"weights"} if params.get("global_state") == "off" else set())
+            if set(params) != wanted:
+                return self.reply({"error_code": "15101"})
+            FORMS[page].update({k: [v] if k.endswith("_iface") and isinstance(v, str) else v for k, v in params.items()})
+            return self.ok()
+        if "vpn_server" in page and method == "add" and params["new"].get("cache") == "1":
+            new = params["new"]["peers"]
+            if set(new) != {"sid", "client_name", "type", "public_key", "private_key", "status", "index"}:
+                return self.reply({"error_code": "15101"})
+            return self.ok({"peers": dict(new, id="9", localIp="10.1.0.4", preshared_key="", allowed_address="")})
         grid = GRIDS.get(page)
         if grid is None:
             return self.reply({"error_code": "1014"})
@@ -212,6 +257,16 @@ class Router(http.server.BaseHTTPRequestHandler):
                 entry["id"] = str(1 + max([int(e["id"]) for e in grid] or [0]))
             if "nat" in page and isinstance(entry["interface"], str):
                 entry["interface"] = [entry["interface"]]
+            for name in ("rule_scope", "master_iface"):
+                if isinstance(entry.get(name), str):
+                    entry[name] = [entry[name]]
+            if "master_iface" in entry:
+                entry.update(t_master_label=entry["master_iface"], t_slave_label=entry["slave_iface"])
+            if "reboot" in page:
+                entry["next_execute"] = "2027-01-03"
+            if "qos" in page and entry["source_type"] == "ip_group" and entry["ip_group"] not in [
+                    g["name"] for g in GRIDS["admin/ipgroup?form=ipgroup_reservation"]]:
+                return self.reply({"error_code": "15101"})
             grid.insert(params["index"], entry)
         elif method == "set" and params["old"] == {k: v for k, v in grid[params["index"]].items() if k not in hidden}:
             new = dict(params["new"])

@@ -45,6 +45,9 @@ import app.er605manager.core.*
 @Composable
 fun VpnPage(state: UiState, model: MainViewModel) {
     var turnOff by remember { mutableStateOf<Tunnel?>(null) }
+    var addTo by remember { mutableStateOf<String?>(null) }
+    var shown by rememberSaveable { mutableStateOf<String?>(null) }
+    fun serverOf(sid: String?) = state.servers.find { sid != null && sid in WireGuard.ids(it) }
     val tunnels = state.tunnels
     val ready = !state.saving && state.canEdit
     PageList(state, model) {
@@ -63,13 +66,20 @@ fun VpnPage(state: UiState, model: MainViewModel) {
             ) {
                 Detail("Received", t.received)
                 Detail("Sent", t.sent)
+                t.server?.let { s ->
+                    FilledTonalButton({ addTo = s.raw.text("sid") }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = ready) {
+                        AppIcon(R.drawable.ic_qr)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add a device")
+                    }
+                }
             }
         }
         if (state.peers.isNotEmpty()) item { GroupTitle("Peers") }
         itemsIndexed(state.peers) { i, p ->
             ListRow(
                 p.name, "${p.address.substringBefore('/')}  ·  ${p.lastSeen}", groupShape(i, state.peers.size), R.drawable.ic_devices,
-                Modifier.padding(bottom = 2.dp), highlighted = p.enabled,
+                Modifier.padding(bottom = 2.dp), highlighted = p.enabled, onClick = if (serverOf(p.sid) == null) null else ({ shown = p.sid }),
             ) { if (!p.enabled) Pill("Off", false) }
         }
         item { GroupTitle("Dynamic DNS") }
@@ -81,6 +91,12 @@ fun VpnPage(state: UiState, model: MainViewModel) {
             ) { Detail("Status", d.state) }
         }
     }
+    state.servers.find { it.raw.text("sid") == addTo }?.let { s ->
+        AddPeerSheet(s, state, model, { addTo = null; shown = it }) { addTo = null }
+    }
+    val server = serverOf(shown)
+    val peer = state.peers.find { it.sid == shown }
+    if (server != null && peer != null) PeerSheet(peer, server, state, model) { shown = null }
     turnOff?.let { t ->
         Confirm("Turn off ${t.name}?", "If you're connected through this VPN now, you'll lose access until it's turned on again from home.", "Turn off", danger = true) {
             turnOff = null

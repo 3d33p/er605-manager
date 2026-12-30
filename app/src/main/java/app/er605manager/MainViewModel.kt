@@ -4,31 +4,7 @@ import android.app.Application
 import android.telephony.TelephonyManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import app.er605manager.core.About
-import app.er605manager.core.Blocked
-import app.er605manager.core.Blocking
-import app.er605manager.core.Change
-import app.er605manager.core.Ddns
-import app.er605manager.core.DdnsService
-import app.er605manager.core.Device
-import app.er605manager.core.Dhcp
-import app.er605manager.core.Firmware
-import app.er605manager.core.FirmwareProblem
-import app.er605manager.core.FirmwareSource
-import app.er605manager.core.Forward
-import app.er605manager.core.Grid
-import app.er605manager.core.Hardware
-import app.er605manager.core.Home
-import app.er605manager.core.Parse
-import app.er605manager.core.Peer
-import app.er605manager.core.Release
-import app.er605manager.core.Reservation
-import app.er605manager.core.RouterClient
-import app.er605manager.core.RouterException
-import app.er605manager.core.Site
-import app.er605manager.core.Tunnel
-import app.er605manager.core.blockName
-import app.er605manager.core.with
+import app.er605manager.core.*
 import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -47,8 +23,11 @@ import kotlinx.serialization.json.JsonObject
 
 enum class Phase { SignIn, Connecting, Ready, Lost, Restarting, Updating }
 
-/** Pages with [tab] are in the bottom bar. The others open from More. */
-enum class Page(val tab: Boolean = true) { Home, Devices, Network, Vpn, More, Ports(false), Firmware(false), Backup(false) }
+/** Pages with [tab] are in the bottom bar. Settings opens from the top bar, and the others from More. */
+enum class Page(val tab: Boolean = true) {
+    Home, Devices, Network, Vpn, More,
+    Ports(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Settings(false),
+}
 
 /** Asks before the password is first sent to a router, or when its certificate has changed. */
 data class TrustQuestion(val pin: String, val changed: Boolean)
@@ -93,7 +72,12 @@ data class UiState(
     val dhcp: List<Dhcp>? = null,
     val tunnels: List<Tunnel>? = null,
     val peers: List<Peer> = emptyList(),
+    val servers: List<VpnServer> = emptyList(),
     val ddns: List<Ddns> = emptyList(),
+    val limits: Limits? = null,
+    val balance: Balance? = null,
+    val upnp: Upnp? = null,
+    val restarts: List<Restart>? = null,
 ) {
     val canEdit get() = phase == Phase.Ready
 }
@@ -295,17 +279,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val devices = Parse.devices(router.read("admin/dhcps", "client"), reservations, _state.value.home?.lans.orEmpty())
                 _state.update { it.copy(devices = Parse.withBlocks(devices, blocking), reservations = reservations, blocking = blocking) }
             }
-            Page.More, Page.Firmware, Page.Backup -> Unit
+            Page.More, Page.Firmware, Page.Backup, Page.Settings -> Unit
+            Page.Limits -> {
+                val limits = Parse.limits(router.read("admin/qos", "global"), router.read("admin/qos", "rule"))
+                val reservations = Parse.reservations(router.read("admin/dhcps", "reservation"))
+                _state.update { it.copy(limits = limits, reservations = reservations) }
+            }
+            Page.Balance -> {
+                val balance = Parse.balance(
+                    router.read("admin/balance", "load_balance"), router.read("admin/balance", "line_backup"),
+                    router.read("admin/balance", "interface"),
+                )
+                _state.update { it.copy(balance = balance) }
+            }
+            Page.Upnp -> Parse.upnp(router.read("admin/upnp", "upnp_global"), router.readIfPresent("admin/upnp", "server_rule"))
+                .let { upnp -> _state.update { it.copy(upnp = upnp) } }
+            Page.Restarts -> Parse.restarts(router.read("admin/reboot_schedule", "reboot_schedule"))
+                .let { list -> _state.update { it.copy(restarts = list) } }
             Page.Ports -> Parse.forwards(router.read("admin/nat", "vs")).let { list -> _state.update { it.copy(forwards = list) } }
             Page.Network -> Parse.dhcp(router.read("admin/dhcps", "lan")).let { list -> _state.update { it.copy(dhcp = list) } }
             Page.Vpn -> {
-                val tunnels = Parse.tunnels(
-                    router.readIfPresent("admin/wireguard", "wireguard"),
-                    router.readIfPresent("admin/vpn_server", "vpn_server"),
-                )
+                val servers = router.readIfPresent("admin/vpn_server", "vpn_server")
+                val tunnels = Parse.tunnels(router.readIfPresent("admin/wireguard", "wireguard"), servers)
                 val peers = Parse.peers(router.readIfPresent("admin/wireguard", "peers"))
                 val ddns = DdnsService.entries.flatMap { Parse.ddns(it, router.readIfPresent(it.grid.path, it.grid.form)) }
-                _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns) }
+                _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns, servers = tunnels.mapNotNull { t -> t.server }) }
             }
         }
     }
@@ -323,6 +321,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onDone()
                 _messages.send(done)
             } catch (e: RouterException.Rejected) {
+                _messages.send(e.message!!)
+                runCatching { load(target) }
+            } catch (e: RouterException.NotKept) {
                 _messages.send(e.message!!)
                 runCatching { load(target) }
             } catch (e: Exception) {
@@ -382,6 +383,123 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleDdns(entry: Ddns, on: Boolean) =
         change("${entry.domain} is ${onOff(on)}") { it.send(entry.service.grid, entry.service.grid.switch(entry, "enable", on)) }
+
+    /** [onAdded] gets the new device's id, so the screen can show its code. */
+    fun addPeer(server: VpnServer, name: String, onAdded: (String) -> Unit) {
+        var added = ""
+        change("$name is added", { onAdded(added) }) { router ->
+            val fresh = freshServer(router, server)
+            val keys = router.read("admin/vpn_server", "private_key_client", JsonObject(emptyMap()).with("bindif" to fresh.raw.text("bindif")))
+            val draft = WireGuard.draft(fresh, name, keys.asObject())
+            val peer = WireGuard.complete(fresh, draft, router.send(Grid.VpnServers, Grid.VpnServers.tryPeer(fresh, draft)))
+            added = peer.text("sid")
+            savePeers(router, fresh, fresh.raw.objects("peers") + peer)
+        }
+    }
+
+    fun removePeer(server: VpnServer, peer: Peer, onDone: () -> Unit) = change("${peer.name} is removed", onDone) { router ->
+        val fresh = freshServer(router, server)
+        savePeers(router, fresh, fresh.raw.objects("peers").filter { it.text("sid") != peer.sid })
+    }
+
+    /** The web page may have changed the list since it was shown, and saving replaces the whole list. */
+    private suspend fun freshServer(router: RouterClient, server: VpnServer) =
+        WireGuard.server(router.read("admin/vpn_server", "vpn_server"), server.raw.text("sid"))
+            ?: throw RouterException.NotKept("That VPN server isn't on the router any more.")
+
+    private suspend fun savePeers(router: RouterClient, server: VpnServer, peers: List<JsonObject>) {
+        router.send(Grid.VpnServers, Grid.VpnServers.change(server, WireGuard.peers(peers)))
+        val kept = WireGuard.ids(WireGuard.server(router.read("admin/vpn_server", "vpn_server"), server.raw.text("sid")))
+        if (kept != peers.map { it.text("sid") }.toSet()) throw RouterException.NotKept(
+            "The router's device list isn't what was sent. Check it on the router's web page before you change anything else.",
+        )
+    }
+
+    fun switchLimits(on: Boolean) = change("Speed limits are ${onOff(on)}") { sendLimits(it, on) }
+
+    private suspend fun sendLimits(router: RouterClient, on: Boolean) {
+        val now = _state.value.limits?.global ?: return
+        router.saveForm("admin/qos", "global", JsonObject(emptyMap()).with(
+            "qos_enable" to if (on) "on" else "off",
+            "threshold_enable" to if (on && now.on("threshold_enable")) "on" else "off",
+            "qos_threshold" to if (on) now.text("qos_threshold").ifEmpty { "0" } else "0",
+        ))
+    }
+
+    /** Limits one device by its reserved address, through an address group the router needs for that. */
+    fun limitDevice(device: Reservation, down: Int, up: Int, onDone: () -> Unit) = change("Limit saved", onDone) { router ->
+        val name = LIMIT + device.ip.replace('.', '_')
+        val addresses = Parse.named(router.read(Grid.Addresses.path, Grid.Addresses.form))
+        if (addresses.none { it.name == name }) router.send(Grid.Addresses, Grid.Addresses.add(addresses.size, Change.address(name, device.ip)))
+        val groups = Parse.named(router.read(Grid.Groups.path, Grid.Groups.form))
+        if (groups.none { it.name == name }) router.send(Grid.Groups, Grid.Groups.add(groups.size, Change.group(name, name)))
+        addLimit(router, Change.limit(null, name, device.note.ifEmpty { device.ip }, false, name, down, up, true))
+    }
+
+    fun limitNetwork(lan: Lan, down: Int, up: Int, shared: Boolean, onDone: () -> Unit) = change("Limit saved", onDone) { router ->
+        val name = blockName(LIMIT + lan.label, _state.value.limits?.list.orEmpty().map { it.name })
+        addLimit(router, Change.limit(null, name, lan.label, true, lan.label, down, up, shared))
+    }
+
+    private suspend fun addLimit(router: RouterClient, new: JsonObject) {
+        val limits = _state.value.limits ?: return
+        router.send(Grid.Limits, Grid.Limits.add(limits.list.size, new))
+        // A first limit would otherwise do nothing. With others there, the person may have them off on purpose.
+        if (!limits.on && limits.list.isEmpty()) sendLimits(router, true)
+    }
+
+    fun editLimit(old: SpeedLimit, down: Int, up: Int, shared: Boolean, onDone: () -> Unit) = change("Limit saved", onDone) {
+        it.send(Grid.Limits, Grid.Limits.edit(old, Change.limit(old, old.name, old.label, old.network, old.target, down, up, shared)))
+    }
+
+    fun toggleLimit(limit: SpeedLimit, on: Boolean) =
+        change("The limit for ${limit.label} is ${onOff(on)}") { it.send(Grid.Limits, Grid.Limits.switch(limit, "enable", on)) }
+
+    fun deleteLimit(limit: SpeedLimit, onDone: () -> Unit) = change("Limit removed", onDone) { router ->
+        router.send(Grid.Limits, Grid.Limits.delete(limit))
+        val shared = _state.value.limits?.list.orEmpty().any { it.index != limit.index && it.target == limit.target }
+        if (limit.network || shared || !limit.target.startsWith(LIMIT)) return@change
+        // Tidies up what the app made for this device. Something else may use it by now, so a refusal is fine.
+        for (grid in listOf(Grid.Groups, Grid.Addresses)) try {
+            Parse.named(router.read(grid.path, grid.form)).find { it.name == limit.target }?.let { router.send(grid, grid.delete(it)) }
+        } catch (_: RouterException.Rejected) {
+            break
+        }
+    }
+
+    fun saveBalance(on: Boolean, steady: Boolean, weights: List<String>, done: String) {
+        val shares = _state.value.balance?.shares ?: return
+        change(done) { it.saveForm("admin/balance", "load_balance", Change.balance(on, steady, shares, weights)) }
+    }
+
+    fun saveFailover(old: Backup?, primary: List<String>, backup: String, anyDown: Boolean, onDone: () -> Unit) =
+        change("Failover saved", onDone) { router ->
+            val new = Change.backup(old, primary, backup, anyDown)
+            val grid = Grid.Backups
+            router.send(grid, if (old == null) grid.add(_state.value.balance?.backups.orEmpty().size, new) else grid.edit(old, new))
+        }
+
+    fun toggleFailover(entry: Backup, on: Boolean) =
+        change("Failover is ${onOff(on)}") { it.send(Grid.Backups, Grid.Backups.switch(entry, "state", on)) }
+
+    fun deleteFailover(entry: Backup, onDone: () -> Unit) =
+        change("Failover removed", onDone) { it.send(Grid.Backups, Grid.Backups.delete(entry)) }
+
+    fun saveUpnp(on: Boolean, networks: List<String>, wans: List<String>, done: String) =
+        change(done) { it.saveForm("admin/upnp", "upnp_global", Change.upnp(on, networks, wans)) }
+
+    fun saveRestart(old: Restart?, every: Every, day: Int, hour: Int, minute: Int, onDone: () -> Unit) =
+        change("Schedule saved", onDone) { router ->
+            val list = _state.value.restarts.orEmpty()
+            val new = Change.restart(old, old?.name ?: blockName("Restart", list.map { it.name }), every, day, hour, minute)
+            router.send(Grid.Restarts, if (old == null) Grid.Restarts.add(list.size, new) else Grid.Restarts.edit(old, new))
+        }
+
+    fun toggleRestart(entry: Restart, on: Boolean) =
+        change("The schedule is ${onOff(on)}") { it.send(Grid.Restarts, Grid.Restarts.switch(entry, "status", on)) }
+
+    fun deleteRestart(entry: Restart, onDone: () -> Unit) =
+        change("Schedule removed", onDone) { it.send(Grid.Restarts, Grid.Restarts.delete(entry)) }
 
     private fun onOff(on: Boolean) = if (on) "on" else "off"
 
@@ -471,6 +589,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun saveConfig(write: () -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching(write).isSuccess }
+            _messages.send(if (ok) "Saved. Delete the file once the device has it" else "Couldn't save the file there")
+        }
+    }
+
     /** Only ever installs a file that has passed every check for this router. */
     fun installUpdate() {
         val checked = _state.value.download as? Download.Checked ?: return
@@ -541,3 +666,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fail(RouterException.Unreachable(login.host))
     }
 }
+
+/** Starts the names of everything the app makes for a speed limit. */
+private const val LIMIT = "limit_"

@@ -68,9 +68,47 @@ data class Tunnel(
 data class VpnServer(override val raw: JsonObject, override val index: Int) : Entry
 
 data class Peer(
-    val name: String, val address: String, val enabled: Boolean,
+    val sid: String, val name: String, val address: String, val enabled: Boolean,
     val lastSeen: String, val received: String, val sent: String,
 )
+
+/** A cap on a network or a device, in Kbps. */
+data class SpeedLimit(
+    override val raw: JsonObject, override val index: Int,
+    val name: String, val label: String, val network: Boolean, val target: String,
+    val down: Int, val up: Int, val shared: Boolean, val enabled: Boolean,
+) : Entry
+
+data class Limits(val on: Boolean, val global: JsonObject, val list: List<SpeedLimit>)
+
+/** An entry the app only needs to find by its name. */
+data class Named(override val raw: JsonObject, override val index: Int, val name: String) : Entry
+
+/** One connection's part of the traffic when load balancing is on. */
+data class Share(val raw: JsonObject, val name: String, val weight: String)
+
+/** Takes over with [backup] when [primary] goes down. */
+data class Backup(
+    override val raw: JsonObject, override val index: Int,
+    val primary: List<String>, val primaryLabel: String, val backup: String, val backupLabel: String,
+    val mode: String, val enabled: Boolean,
+) : Entry
+
+data class Balance(
+    val on: Boolean, val steady: Boolean, val shares: List<Share>, val backups: List<Backup>, val lines: List<Pair<String, String>>,
+)
+
+data class OpenedPort(val name: String, val protocol: String, val ip: String, val external: String, val internal: String)
+
+data class Upnp(val on: Boolean, val networks: List<String>, val wans: List<String>, val opened: List<OpenedPort>)
+
+enum class Every(val code: String) { Day("1"), Week("2"), Month("3") }
+
+/** Days count from 0, starting on Sunday or the 1st. */
+data class Restart(
+    override val raw: JsonObject, override val index: Int,
+    val name: String, val every: Every, val day: Int, val hour: Int, val minute: Int, val next: String, val enabled: Boolean,
+) : Entry
 
 data class Ddns(
     override val raw: JsonObject, override val index: Int,
@@ -197,9 +235,58 @@ object Parse {
 
     fun peers(e: JsonElement?) = e.asObjects().map { o ->
         Peer(
+            o.text("sid"),
             unescapeNote(o.text("client_name").ifEmpty { o.text("name") }).ifEmpty { "Peer ${o.text("id")}" },
             o.text("localIp").ifEmpty { o.text("allowed_address") }, o.on("status"),
             shortAgo(o.text("last_handshake")), o.text("rx"), o.text("tx"),
+        )
+    }
+
+    fun limits(global: JsonElement?, rules: JsonElement?) = Limits(
+        global.asObject().on("qos_enable"), global.asObject(),
+        rules.asObjects().mapIndexed { i, o ->
+            val network = o.text("source_type") == "network"
+            SpeedLimit(
+                o, i, o.text("name"), unescapeNote(o.text("comment")).ifEmpty { o.text("name") }, network,
+                o.list(if (network) "network" else "ip_group").joinToString(), o.text("rate_max_mate").toIntOrNull() ?: 0,
+                o.text("rate_max").toIntOrNull() ?: 0, o.text("mode") != "priv", o.on("enable"),
+            )
+        },
+    )
+
+    fun named(e: JsonElement?) = e.asObjects().mapIndexed { i, o -> Named(o, i, o.text("name")) }
+
+    fun balance(global: JsonElement?, backups: JsonElement?, lines: JsonElement?): Balance {
+        val o = global.asObject()
+        return Balance(
+            o.on("global_state"), o.on("special_state"), o.objects("weights").map { Share(it, it.text("name"), it.text("weight")) },
+            backups.asObjects().mapIndexed { i, b ->
+                val primary = b.list("master_iface")
+                Backup(
+                    b, i, primary, b.list("t_master_label").ifEmpty { primary }.joinToString(" and "),
+                    b.text("slave_iface"), b.text("t_slave_label").ifEmpty { b.text("slave_iface") }, b.text("mode"), b.on("state"),
+                )
+            },
+            lines.asObjects().filter { it.on("balance") }.map { it.text("interface") to it.text("t_label").ifEmpty { it.text("interface") } },
+        )
+    }
+
+    fun upnp(global: JsonElement?, opened: JsonElement?): Upnp? {
+        val o = global as? JsonObject ?: return null
+        return Upnp(o.on("state"), o.list("server_iface"), o.list("external_iface"), opened.asObjects().map {
+            OpenedPort(
+                unescapeNote(it.text("serviceName")).ifEmpty { "Unnamed app" }, it.text("protocal").ifEmpty { it.text("protocol") }.uppercase(),
+                it.text("internalClient"), it.text("externalPort"), it.text("internalPort"),
+            )
+        })
+    }
+
+    fun restarts(e: JsonElement?) = e.asObjects().mapIndexed { i, o ->
+        val every = Every.entries.find { it.code == o.text("timing_type") } ?: Every.Day
+        val day = if (every == Every.Month) o.text("day_of_month") else o.text("day_of_week")
+        Restart(
+            o, i, o.text("name"), every, day.toIntOrNull() ?: 0, o.text("hour").toIntOrNull() ?: 0,
+            o.text("minute").toIntOrNull() ?: 0, o.text("next_execute"), o.on("status"),
         )
     }
 
@@ -255,9 +342,30 @@ object Check {
         else -> null
     }
 
+    /** Speeds are typed in Mbps. Empty means no limit. */
+    fun speed(value: String) = when {
+        value.isBlank() -> null
+        kbps(value).let { it == null || it !in 100..NO_LIMIT } -> "Enter 0.1 to 1000"
+        else -> null
+    }
+
+    fun share(value: String) = if (value.toIntOrNull()?.let { it >= 0 } == true) null else "Enter a whole number"
+
+    /** A name or address, without a port. */
+    fun host(value: String) =
+        if (Regex("[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?").matches(value)) null else "Enter a name or address"
+
     fun lease(value: String) =
         if (value.toIntOrNull()?.let { it in 1..10080 } == true) null else "Enter 1 to 10080 minutes"
 }
+
+/** The router's own ceiling, which works as no limit. */
+const val NO_LIMIT = 1_000_000
+
+fun kbps(mbps: String): Int? = if (mbps.isBlank()) NO_LIMIT else mbps.trim().toBigDecimalOrNull()
+    ?.takeIf { it.signum() > 0 && it <= 1_000_000.toBigDecimal() }?.multiply(1000.toBigDecimal())?.toInt()
+
+fun mbps(kbps: Int): String = if (kbps >= NO_LIMIT) "" else kbps.toBigDecimal().movePointLeft(3).stripTrailingZeros().toPlainString()
 
 fun ipNumber(ip: String): Long? {
     val parts = ip.split(".")

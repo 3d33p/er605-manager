@@ -44,8 +44,8 @@ jobs:
         if: always()
         run: |
           command -v convert >/dev/null || sudo apt-get install -y -qq imagemagick >/dev/null
-          for f in results/shots/*.png results/last.png; do
-            convert "$f" -resize 420x -quality 72 /tmp/s.jpg && echo "@@IMG $(basename "$f") $(base64 -w0 /tmp/s.jpg)"
+          for f in $(ls -r results/shots/*.png); do
+            convert "$f" -resize 400x -quality 45 /tmp/s.jpg && echo "@@IMG $(basename "$f") $(base64 -w0 /tmp/s.jpg)"
           done || true
           tail -60 results/router.log | cut -c1-600
           grep -E 'AndroidRuntime|er605' results/errors.txt | tail -30 || true

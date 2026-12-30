@@ -48,10 +48,12 @@ import kotlinx.coroutines.launch
 private fun Page.label() = when (this) {
     Page.Home -> "Home"; Page.Devices -> "Devices"; Page.Network -> "Network"; Page.Vpn -> "VPN"
     Page.More -> "More"; Page.Ports -> "Port forwarding"; Page.Firmware -> "Firmware update"; Page.Backup -> "Backup"
+    Page.Restarts -> "Scheduled restarts"; Page.Limits -> "Speed limits"; Page.Balance -> "Load balancing"
+    Page.Upnp -> "UPnP"; Page.Settings -> "Settings"
 }
 
 private fun Page.title() = when (this) {
-    Page.Vpn -> "VPN and DDNS"; else -> label()
+    Page.Vpn -> "VPN and DDNS"; Page.Balance -> "Balancing and failover"; else -> label()
 }
 
 private fun Page.icon(selected: Boolean) = when (this) {
@@ -67,6 +69,7 @@ fun ManagerApp(model: MainViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     // Kept here so that a restart or update returns to the page it began on.
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var beforeSettings by rememberSaveable { mutableStateOf(Page.Home) }
     if (state.phase == Phase.SignIn) page = Page.Home
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         when (state.phase) {
@@ -74,7 +77,10 @@ fun ManagerApp(model: MainViewModel) {
             Phase.Connecting -> Waiting("Connecting to ${model.saved.host}")
             Phase.Restarting -> Waiting("Restarting the router", "This takes about two minutes. The internet and this app come back by themselves.")
             Phase.Updating -> Updating(state.upload)
-            Phase.Ready, Phase.Lost -> Main(state, model, page) { page = it }
+            Phase.Ready, Phase.Lost -> Main(state, model, page, beforeSettings) {
+                if (it == Page.Settings) beforeSettings = page
+                page = it
+            }
         }
     }
     state.trust?.let { TrustDialog(it, model::answerTrust) }
@@ -181,11 +187,12 @@ private fun ErrorCard(text: String, action: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun Main(state: UiState, model: MainViewModel, page: Page, open: (Page) -> Unit) {
-    var addRule by remember { mutableStateOf(false) }
+private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSettings: Page, open: (Page) -> Unit) {
+    val up = if (page == Page.Settings) beforeSettings else if (page.tab) Page.Home else Page.More
+    var adding by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(page) { model.show(page) }
-    androidx.activity.compose.BackHandler(page != Page.Home) { open(if (page.tab) Page.Home else Page.More) }
+    androidx.activity.compose.BackHandler(page != Page.Home) { open(up) }
     BackupSaver(state, model)
     LaunchedEffect(model) { 
         model.messages.collect {
@@ -197,18 +204,26 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, open: (Page) 
         topBar = {
             TopAppBar(
                 title = { Text(page.title()) },
-                navigationIcon = { if (!page.tab) IconButton({ open(Page.More) }) { AppIcon(R.drawable.ic_back, "Back") } },
+                navigationIcon = { if (!page.tab) IconButton({ open(up) }) { AppIcon(R.drawable.ic_back, "Back") } },
+                actions = { if (page != Page.Settings) IconButton({ open(Page.Settings) }) { AppIcon(R.drawable.ic_settings, "Settings") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (page == Page.Ports && state.canEdit && state.forwards != null) ExtendedFloatingActionButton(
-                text = { Text("Add rule") }, icon = { AppIcon(R.drawable.ic_add, "Add rule") }, onClick = { addRule = true },
+            val label = when {
+                !state.canEdit -> null
+                page == Page.Ports && state.forwards != null -> "Add rule"
+                page == Page.Limits && state.limits != null -> "Add limit"
+                page == Page.Restarts && state.restarts != null -> "Add schedule"
+                else -> null
+            }
+            if (label != null) ExtendedFloatingActionButton(
+                text = { Text(label) }, icon = { AppIcon(R.drawable.ic_add, label) }, onClick = { adding = true },
             )
         },
         bottomBar = {
             ShortNavigationBar {
-                val current = if (page.tab) page else Page.More
+                val current = (if (page == Page.Settings) beforeSettings else page).let { if (it.tab) it else Page.More }
                 Page.entries.filter { it.tab }.forEach { item ->
                     ShortNavigationBarItem(
                         selected = current == item, onClick = { open(item) },
@@ -225,12 +240,17 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, open: (Page) 
             when (page) {
                 Page.Home -> HomePage(state, model) { open(Page.Firmware) }
                 Page.Devices -> DevicesPage(state, model)
-                Page.Ports -> PortsPage(state, model, addRule) { addRule = false }
+                Page.Ports -> PortsPage(state, model, adding) { adding = false }
                 Page.Network -> NetworkPage(state, model)
                 Page.Vpn -> VpnPage(state, model)
                 Page.More -> MorePage(state, model, open)
                 Page.Firmware -> FirmwarePage(state, model) { open(Page.Backup) }
                 Page.Backup -> BackupPage(state, model)
+                Page.Restarts -> RestartsPage(state, model, adding) { adding = false }
+                Page.Limits -> LimitsPage(state, model, adding) { adding = false }
+                Page.Balance -> BalancePage(state, model)
+                Page.Upnp -> UpnpPage(state, model)
+                Page.Settings -> SettingsPage(state, model)
             }
         }
     }
