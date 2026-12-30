@@ -62,7 +62,7 @@ fun LimitsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClose
         if (limits.list.isEmpty()) item {
             Empty(R.drawable.ic_speed, "No limits", "Add one to cap how much of your internet speed a network or device can use.")
         }
-        itemsIndexed(limits.list) { i, limit ->
+        itemsIndexed(limits.list.map { it.copy(label = state.nameOf(it)) }) { i, limit ->
             ListRow(
                 limit.label, "↓ ${speed(limit.down)}   ↑ ${speed(limit.up)}" + if (limit.shared) "" else "\nFor each device", groupShape(i, limits.list.size),
                 if (limit.network) R.drawable.ic_network else R.drawable.ic_devices, Modifier.padding(bottom = 2.dp),
@@ -108,7 +108,7 @@ private fun LimitSheet(old: SpeedLimit?, state: UiState, model: MainViewModel, o
             if (network) Choices(lans.map { it.id to it.label }, setOf(pick)) { pick = it.first() }
             else if (devices.isEmpty()) Text("Reserve an address for the device on the Devices page first. The router limits devices by address.")
             else {
-                Choices(devices.map { it.ip to it.note.ifEmpty { it.ip } }, setOf(pick)) { pick = it.first() }
+                Choices(devices.map { it.ip to (state.nameAt(it.ip) ?: it.ip) }, setOf(pick)) { pick = it.first() }
                 Text(
                     "Only devices with a reserved address are listed, because the router limits by address.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

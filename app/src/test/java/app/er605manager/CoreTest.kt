@@ -266,6 +266,23 @@ class CoreTest {
         assertTrue(refused(flipped).contains("damaged"))
     }
 
+    @Test fun appNamesFollowTheDevice() {
+        val reserved = Parse.reservations(json("""[{"mac":"02-00-00-00-00-01","ip":"192.168.0.9","note":"Plug"},{"mac":"02-00-00-00-00-02","ip":"192.168.0.8","note":""}]"""))
+        val state = UiState(
+            devices = listOf(Device("Pixel", "192.168.0.5", "02-00-00-00-00-03", null, "1 h", null), Device(UNNAMED, "192.168.0.6", "02-00-00-00-00-04", null, "1 h", null)),
+            reservations = reserved, names = mapOf("02-00-00-00-00-01" to "Lamp", "02-00-00-00-00-03" to "My phone"),
+        )
+        assertEquals(listOf("My phone" to "Pixel", UNNAMED to null), state.named!!.map { it.name to it.routerName })
+        assertEquals(listOf("Lamp", null, "My phone", null, null), listOf("9", "8", "5", "6", "7").map { state.nameAt("192.168.0.$it") })
+        fun limit(target: String, network: Boolean = false) = SpeedLimit(JsonObject(emptyMap()), 0, "n", "Old name", network, target, 1, 1, true, true)
+        assertEquals("Lamp", state.nameOf(limit("limit_192_168_0_9")))
+        assertEquals("Old name", state.nameOf(limit("limit_192_168_0_7")))
+        assertEquals("Old name", state.nameOf(limit("my_group")))
+        assertEquals("Old name", state.nameOf(limit("LAN", true)))
+        assertTrue(isPrivateMac("DA-00-00-00-00-01"))
+        assertFalse(isPrivateMac("AC-00-00-00-00-01"))
+    }
+
     @Test fun blockedDevicesAreMarkedAndNamed() {
         val blocking = Parse.blocking(json("""{"enable":"on","filter_mode":"black","interfaces":["ALL"],"host_mac":"aa-bb-cc-00-00-09"}"""),
             json("""[{"name":"TV","mac":"02-00-00-00-00-01"},{"name":"Old","mac":"02-00-00-00-00-02"}]"""))!!

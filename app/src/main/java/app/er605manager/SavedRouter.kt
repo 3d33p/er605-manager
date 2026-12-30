@@ -6,11 +6,16 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import app.er605manager.core.Site
+import app.er605manager.core.asObject
+import app.er605manager.core.text
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 enum class Theme { System, Light, Dark }
 
@@ -30,6 +35,12 @@ class SavedRouter(context: Context) {
     var site: Site?
         get() = Site.entries.find { it.name == prefs.getString("site", null) }
         set(value) = prefs.edit { putString("site", value?.name) }
+
+    /** The names given to devices in the app, by MAC address. The router never sees this list. */
+    var names: Map<String, String>
+        get() = runCatching { Json.parseToJsonElement(prefs.getString("names", null) ?: "{}").asObject() }.getOrNull()
+            ?.let { o -> o.keys.associateWith { o.text(it) } }.orEmpty()
+        set(value) = prefs.edit { putString("names", JsonObject(value.mapValues { JsonPrimitive(it.value) }).toString()) }
 
     fun password() = secret("password")
 

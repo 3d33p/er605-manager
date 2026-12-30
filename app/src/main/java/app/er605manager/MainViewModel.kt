@@ -26,7 +26,7 @@ enum class Phase { SignIn, Connecting, Ready, Lost, Restarting, Updating }
 /** Pages with [tab] are in the bottom bar. Settings opens from the top bar, and the others from More. */
 enum class Page(val tab: Boolean = true) {
     Home, Devices, Network, Vpn, More,
-    Ports(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Settings(false),
+    Ports(false), Blocked(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Settings(false),
 }
 
 /** Asks before the password is first sent to a router, or when its certificate has changed. */
@@ -67,6 +67,8 @@ data class UiState(
     val backedUp: Boolean = false,
     val blocking: Blocking? = null,
     val devices: List<Device>? = null,
+    /** Names given in the app, by MAC address. */
+    val names: Map<String, String> = emptyMap(),
     val reservations: List<Reservation> = emptyList(),
     val forwards: List<Forward>? = null,
     val dhcp: List<Dhcp>? = null,
@@ -80,13 +82,27 @@ data class UiState(
     val restarts: List<Restart>? = null,
 ) {
     val canEdit get() = phase == Phase.Ready
+
+    /** The devices with the names given in the app. */
+    val named: List<Device>? get() = devices?.map { d -> names[d.mac]?.let { d.copy(name = it, routerName = d.name) } ?: d }
+
+    /** Whoever has this address reserved, or else is using it now. */
+    fun nameAt(ip: String): String? {
+        val reserved = reservations.find { it.ip == ip }
+        val name = if (reserved != null) names[reserved.mac] ?: reserved.note else named.orEmpty().find { it.ip == ip }?.name
+        return name?.takeIf { it.isNotEmpty() && it != UNNAMED }
+    }
+
+    /** A device's limit is tied to its address, which is part of the name the app gave the limit. */
+    fun nameOf(limit: SpeedLimit): String =
+        (if (limit.network || !limit.target.startsWith(LIMIT)) null else nameAt(limit.target.removePrefix(LIMIT).replace('_', '.'))) ?: limit.label
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app))))
+    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -155,7 +171,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.forgetPassword()
         current = null
         leave()
-        _state.update { UiState(theme = it.theme, site = it.site) }
+        _state.update { UiState(theme = it.theme, site = it.site, names = it.names) }
     }
 
     fun connect() {
@@ -241,7 +257,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
-                _state.update { UiState(theme = it.theme, site = it.site, error = e.message) }
+                _state.update { UiState(theme = it.theme, site = it.site, names = it.names, error = e.message) }
             }
             else -> _state.update {
                 it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
@@ -271,19 +287,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val router = client ?: return
         when (target) {
             Page.Home -> readHome(router).let { home -> _state.update { it.copy(home = home) } }
-            Page.Devices -> {
-                val reservations = Parse.reservations(router.read("admin/dhcps", "reservation"))
-                val blocking = Parse.blocking(
-                    router.readIfPresent("admin/mac_filter", "mode"), router.readIfPresent("admin/mac_filter", "black_list"),
-                )
-                val devices = Parse.devices(router.read("admin/dhcps", "client"), reservations, _state.value.home?.lans.orEmpty())
-                _state.update { it.copy(devices = Parse.withBlocks(devices, blocking), reservations = reservations, blocking = blocking) }
-            }
+            Page.Devices, Page.Blocked -> loadDevices(router)
             Page.More, Page.Firmware, Page.Backup, Page.Settings -> Unit
             Page.Limits -> {
                 val limits = Parse.limits(router.read("admin/qos", "global"), router.read("admin/qos", "rule"))
-                val reservations = Parse.reservations(router.read("admin/dhcps", "reservation"))
-                _state.update { it.copy(limits = limits, reservations = reservations) }
+                loadDevices(router)
+                _state.update { it.copy(limits = limits) }
             }
             Page.Balance -> {
                 val balance = Parse.balance(
@@ -292,11 +301,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 _state.update { it.copy(balance = balance) }
             }
-            Page.Upnp -> Parse.upnp(router.read("admin/upnp", "upnp_global"), router.readIfPresent("admin/upnp", "server_rule"))
-                .let { upnp -> _state.update { it.copy(upnp = upnp) } }
+            Page.Upnp -> {
+                val upnp = Parse.upnp(router.read("admin/upnp", "upnp_global"), router.readIfPresent("admin/upnp", "server_rule"))
+                loadDevices(router)
+                _state.update { it.copy(upnp = upnp) }
+            }
             Page.Restarts -> Parse.restarts(router.read("admin/reboot_schedule", "reboot_schedule"))
                 .let { list -> _state.update { it.copy(restarts = list) } }
-            Page.Ports -> Parse.forwards(router.read("admin/nat", "vs")).let { list -> _state.update { it.copy(forwards = list) } }
+            Page.Ports -> {
+                val list = Parse.forwards(router.read("admin/nat", "vs"))
+                loadDevices(router)
+                _state.update { it.copy(forwards = list) }
+            }
             Page.Network -> Parse.dhcp(router.read("admin/dhcps", "lan")).let { list -> _state.update { it.copy(dhcp = list) } }
             Page.Vpn -> {
                 val servers = router.readIfPresent("admin/vpn_server", "vpn_server")
@@ -306,6 +322,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns, servers = tunnels.mapNotNull { t -> t.server }) }
             }
         }
+    }
+
+    private suspend fun loadDevices(router: RouterClient) {
+        val reservations = Parse.reservations(router.read("admin/dhcps", "reservation"))
+        val blocking = Parse.blocking(
+            router.readIfPresent("admin/mac_filter", "mode"), router.readIfPresent("admin/mac_filter", "black_list"),
+        )
+        val devices = Parse.devices(router.read("admin/dhcps", "client"), reservations, _state.value.home?.lans.orEmpty())
+        _state.update { it.copy(devices = Parse.withBlocks(devices, blocking), reservations = reservations, blocking = blocking) }
     }
 
     /** Sends one change, then reads the page back so the screen shows what the router really kept. */
@@ -332,6 +357,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(saving = false) }
             }
         }
+    }
+
+    /** Names a device in the app only. An empty name goes back to the router's. */
+    fun rename(device: Device, name: String) {
+        val new = name.trim()
+        val names = if (new.isEmpty() || new == (device.routerName ?: device.name)) saved.names - device.mac else saved.names + (device.mac to new)
+        saved.names = names
+        _state.update { it.copy(names = names) }
+        _messages.trySend(if (device.mac in names) "Named $new" else "Using the router's name")
     }
 
     fun reserve(old: Reservation?, mac: String, ip: String, note: String, lan: String, onDone: () -> Unit) =
@@ -433,7 +467,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (addresses.none { it.name == name }) router.send(Grid.Addresses, Grid.Addresses.add(addresses.size, Change.address(name, device.ip)))
         val groups = Parse.named(router.read(Grid.Groups.path, Grid.Groups.form))
         if (groups.none { it.name == name }) router.send(Grid.Groups, Grid.Groups.add(groups.size, Change.group(name, name)))
-        addLimit(router, Change.limit(null, name, device.note.ifEmpty { device.ip }, false, name, down, up, true))
+        addLimit(router, Change.limit(null, name, _state.value.nameAt(device.ip) ?: device.ip, false, name, down, up, true))
     }
 
     fun limitNetwork(lan: Lan, down: Int, up: Int, shared: Boolean, onDone: () -> Unit) = change("Limit saved", onDone) { router ->
@@ -449,7 +483,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun editLimit(old: SpeedLimit, down: Int, up: Int, shared: Boolean, onDone: () -> Unit) = change("Limit saved", onDone) {
-        it.send(Grid.Limits, Grid.Limits.edit(old, Change.limit(old, old.name, old.label, old.network, old.target, down, up, shared)))
+        // The screen shows the app's name for a device, but the router keeps the note it has.
+        val label = _state.value.limits?.list?.getOrNull(old.index)?.label ?: old.label
+        it.send(Grid.Limits, Grid.Limits.edit(old, Change.limit(old, old.name, label, old.network, old.target, down, up, shared)))
     }
 
     fun toggleLimit(limit: SpeedLimit, on: Boolean) =
@@ -668,4 +704,4 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 /** Starts the names of everything the app makes for a speed limit. */
-private const val LIMIT = "limit_"
+const val LIMIT = "limit_"

@@ -44,6 +44,8 @@ data class Blocking(val on: Boolean, val allowList: Boolean, val scope: String, 
 data class Device(
     val name: String, val ip: String, val mac: String, val lan: Lan?, val leaseLeft: String?, val reservation: Reservation?,
     val listed: Blocked? = null,
+    /** What the router calls it, when [name] was given in the app. */
+    val routerName: String? = null,
 )
 
 data class Dhcp(
@@ -173,14 +175,14 @@ object Parse {
             val mac = normalMac(o.text("macaddr"))
             val saved = byMac[mac]
             Device(
-                name = saved?.note?.ifEmpty { null } ?: unescapeNote(o.text("name")).ifEmpty { "Unnamed device" },
+                name = saved?.note?.ifEmpty { null } ?: unescapeNote(o.text("name")).ifEmpty { UNNAMED },
                 ip = o.text("ipaddr"), mac = mac, lan = lans.find { inSubnet(o.text("ipaddr"), it.ip, it.mask) },
                 leaseLeft = shortLease(o.text("leasetime")), reservation = saved,
             )
         }
         val seen = leased.mapTo(HashSet()) { it.mac }
         val others = reservations.filter { it.mac !in seen }.map { r ->
-            Device(r.note.ifEmpty { "Unnamed device" }, r.ip, r.mac, lans.find { it.id == r.lan }, null, r)
+            Device(r.note.ifEmpty { UNNAMED }, r.ip, r.mac, lans.find { it.id == r.lan }, null, r)
         }
         return leased.sortedBy { ipNumber(it.ip) ?: 0 } + others.sortedBy { ipNumber(it.ip) ?: 0 }
     }
@@ -380,6 +382,11 @@ fun inSubnet(ip: String, network: String, mask: String): Boolean {
     val m = ipNumber(mask) ?: return false
     return (ipNumber(ip) ?: return false) and m == (ipNumber(network) ?: return false) and m
 }
+
+const val UNNAMED = "Unnamed device"
+
+/** Phones make up addresses like this for privacy, and may switch to a new one. */
+fun isPrivateMac(mac: String) = mac.getOrNull(1) in listOf('2', '6', 'A', 'E')
 
 fun normalMac(mac: String) = mac.trim().uppercase().replace(':', '-')
 

@@ -3,10 +3,10 @@
 An Android app for the TP-Link ER605 router in standalone mode, with no Omada controller needed.
 
 - **Home**: internet status for each WAN, CPU and memory, and uptime.
-- **Devices**: who has an address, with search. Tap one to reserve its IP or block it.
+- **Devices**: who has an address, with search. Tap one to name it, reserve its IP or block it. Names stay in the app, tied to the MAC address.
 - **Network**: change DHCP ranges, lease times and DNS. WAN and LAN addresses are view-only.
 - **VPN**: WireGuard and dynamic DNS switches. Add a device and scan its QR code with the WireGuard app.
-- **More**: firmware updates, settings backup, restarts now or on a schedule, speed limits, load balancing and failover, UPnP, and port forwarding.
+- **More**: firmware updates, settings backup, restarts now or on a schedule, blocked devices, speed limits, load balancing and failover, UPnP, and port forwarding.
 - **Settings**: the gear at the top, for the theme and signing out.
 - Light and dark themes that follow your phone, or your own choice.
 

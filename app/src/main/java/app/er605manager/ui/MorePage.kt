@@ -60,6 +60,7 @@ fun MorePage(state: UiState, model: MainViewModel, open: (Page) -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { rows.forEachIndexed { i, row -> row(groupShape(i, rows.size)) } }
         GroupTitle("Network tools")
         val tools = listOf<@Composable (Shape) -> Unit>(
+            { ListRow("Blocked devices", "See and unblock them", it, R.drawable.ic_block, onClick = { open(Page.Blocked) }) { Arrow() } },
             { ListRow("Speed limits", "Cap a network or a device", it, R.drawable.ic_speed, onClick = { open(Page.Limits) }) { Arrow() } },
             { ListRow("Load balancing and failover", "Use your connections together, or keep one in reserve", it, R.drawable.ic_balance, onClick = { open(Page.Balance) }) { Arrow() } },
             { ListRow("UPnP", "Let apps and consoles open ports", it, R.drawable.ic_upnp, onClick = { open(Page.Upnp) }) { Arrow() } },

@@ -52,7 +52,7 @@ fun PortsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClosed
             Empty(R.drawable.ic_ports, "No port forwards", "Add a rule to reach a device at home from the internet, such as a game server.")
         } else itemsIndexed(rules) { i, r ->
             ListRow(
-                r.name, "${if (r.protocol == "ALL") "TCP+UDP" else r.protocol} ${r.external}  →  ${r.ip}:${r.internal}", groupShape(i, rules.size), R.drawable.ic_ports,
+                r.name, "${if (r.protocol == "ALL") "TCP+UDP" else r.protocol} ${r.external}  →  ${r.ip}:${r.internal}" + state.nameAt(r.ip)?.let { "\n$it" }.orEmpty(), groupShape(i, rules.size), R.drawable.ic_ports,
                 Modifier.padding(bottom = 2.dp), highlighted = r.enabled, onClick = { editing = r },
             ) {
                 Switch(r.enabled, { model.toggleForward(r, it) }, Modifier.semantics { contentDescription = r.name }, enabled = !state.saving && state.canEdit)
@@ -90,8 +90,8 @@ private fun RuleSheet(old: Forward?, state: UiState, model: MainViewModel, onClo
     ) {
         Field("Name", name, { name = it }, error = shown(name, errors[0]), hint = "Letters, digits and _")
         Field("Send to device", ip, { ip = it }, keyboard = KeyboardType.Decimal, error = shown(ip, errors[3]), hint = "The device's local address")
-        val picks = state.reservations.filter { it.note.isNotEmpty() }
-        if (picks.isNotEmpty()) Choices(picks.map { it.ip to it.note }, setOf(ip)) { ip = it.first() }
+        val picks = state.reservations.mapNotNull { r -> state.nameAt(r.ip)?.let { r.ip to it } }
+        if (picks.isNotEmpty()) Choices(picks, setOf(ip)) { ip = it.first() }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Field("Outside port", external, { external = it }, Modifier.weight(1f), KeyboardType.Ascii, shown(external, errors[1]))
             Field("Device port", internal, { internal = it }, Modifier.weight(1f), KeyboardType.Ascii, shown(internal, errors[2]), hint = "Same if empty")

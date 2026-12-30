@@ -80,7 +80,7 @@ fun UpnpPage(state: UiState, model: MainViewModel) {
             item { GroupTitle("Open now (${upnp.opened.size})") }
             if (upnp.opened.isEmpty()) item { Section("Nothing open", note = "Ports appear here while an app is using them.") {} }
             itemsIndexed(upnp.opened) { i, p ->
-                ListRow(p.name, "${p.protocol} ${p.external}  →  ${p.ip}:${p.internal}", groupShape(i, upnp.opened.size), R.drawable.ic_upnp, Modifier.padding(bottom = 2.dp))
+                ListRow(p.name, "${p.protocol} ${p.external}  →  ${p.ip}:${p.internal}" + state.nameAt(p.ip)?.let { "\n$it" }.orEmpty(), groupShape(i, upnp.opened.size), R.drawable.ic_upnp, Modifier.padding(bottom = 2.dp))
             }
         }
     }

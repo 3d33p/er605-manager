@@ -48,10 +48,10 @@ fun DevicesPage(state: UiState, model: MainViewModel) {
     var lan by rememberSaveable { mutableStateOf("") }
     var editing by remember { mutableStateOf<Device?>(null) }
     val lans = state.home?.lans.orEmpty()
-    val devices = state.devices
+    val devices = state.named
     val shown = devices.orEmpty().filter {
         (lan.isEmpty() || it.lan?.id == lan) &&
-            (query.isBlank() || listOf(it.name, it.ip, it.mac, it.mac.replace('-', ':')).any { v -> v.contains(query.trim(), true) })
+            (query.isBlank() || listOf(it.name, it.routerName.orEmpty(), it.ip, it.mac, it.mac.replace('-', ':')).any { v -> v.contains(query.trim(), true) })
     }
     val (leased, away) = shown.partition { it.leaseLeft != null }
     val (absent, blocked) = away.partition { it.reservation != null }
@@ -74,7 +74,7 @@ fun DevicesPage(state: UiState, model: MainViewModel) {
         group("Reserved, no active lease (${absent.size})", absent, filtering) { editing = it }
         group("On the block list (${blocked.size})", blocked, filtering) { editing = it }
     }
-    editing?.let { ReserveSheet(it, state, model) { editing = null } }
+    editing?.let { DeviceSheet(it, state, model) { editing = null } }
 }
 
 private fun LazyListScope.group(title: String, devices: List<Device>, filtering: Boolean, onClick: (Device) -> Unit) {
@@ -90,11 +90,12 @@ private fun LazyListScope.group(title: String, devices: List<Device>, filtering:
 }
 
 @Composable
-private fun ReserveSheet(device: Device, state: UiState, model: MainViewModel, onClose: () -> Unit) {
+fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: () -> Unit) {
     val old = device.reservation
     val lan = device.lan
-    var name by remember { mutableStateOf(device.name.takeIf { it != "Unnamed device" }.orEmpty()) }
-    var ip by remember { mutableStateOf(device.ip) }
+    var name by remember { mutableStateOf(device.name.takeIf { it != UNNAMED }.orEmpty()) }
+    var ip by remember { mutableStateOf(old?.ip ?: device.ip) }
+    val renamed = name.trim() != device.name.takeIf { it != UNNAMED }.orEmpty()
     val taken = state.reservations.any { it.ip == ip && it.mac != device.mac }
     val error = when {
         lan == null -> "This address isn't on a known network"
@@ -104,16 +105,36 @@ private fun ReserveSheet(device: Device, state: UiState, model: MainViewModel, o
     EditSheet(
         device.name,
         if (lan == null) null else if (old == null) "Reserve an address so this device always gets the same one." else "This device always gets the address below.".takeIf { lan != null },
-        state.saving, canSave = error == null && state.canEdit, saveLabel = if (lan == null) null else if (old == null) "Reserve" else "Save",
-        onSave = { model.reserve(old, device.mac, ip, name, lan!!.id, onClose) }, onClose = onClose,
+        state.saving, saveLabel = if (lan != null && old == null) "Reserve" else "Save",
+        canSave = if (lan == null) renamed else if (old == null) error == null && state.canEdit else (renamed || ip != old.ip) && (ip == old.ip || error == null && state.canEdit),
+        onSave = {
+            if (renamed) model.rename(device, name)
+            // The router's own note stays as it is. A new reservation starts with the name shown here.
+            if (lan != null && ip != old?.ip) model.reserve(old, device.mac, ip, old?.note ?: name, lan.id, onClose) else onClose()
+        },
+        onClose = onClose,
         deleteLabel = if (old != null) "Unreserve" else null, onDelete = { old?.let { model.unreserve(it, onClose) } },
     ) {
+        Field(
+            "Name", name, { if (it.length <= 50) name = it },
+            hint = if (device.routerName != null) "Only in this app. Leave empty to use the router's name, ${device.routerName}" else "Only in this app",
+        )
+        if (isPrivateMac(device.mac)) Text(
+            "This device uses a private MAC address. If it changes to a new one, it shows up as a new device without this name.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (renamed && lan != null && old == null) FilledTonalButton(
+            {
+                model.rename(device, name)
+                onClose()
+            },
+            Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) { Text("Save name") }
         Detail("MAC address", device.mac.replace('-', ':'))
         BlockControl(device, state, model, onClose)
         if (lan == null) return@EditSheet
         Detail("Network", lan?.label.orEmpty())
         Detail("Lease ends in", device.leaseLeft.orEmpty())
-        Field("Name", name, { if (it.length <= 50) name = it })
         Field("Reserved address", ip, { ip = it }, keyboard = KeyboardType.Decimal, error = error, hint = "The device switches over when it reconnects")
     }
 }
