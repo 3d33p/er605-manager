@@ -36,6 +36,7 @@ sealed class RouterException(message: String) : IOException(message) {
     class UnknownCertificate(val pin: String) : RouterException("This router isn't trusted yet.")
     class Rejected(val code: String) : RouterException(
         when (code) {
+            "1014" -> "The router doesn't know this request, so nothing was changed (code $code)."
             "15101" -> "The router didn't accept those values (code $code)."
             "53101" -> "The router refused this firmware file and kept its current firmware (code $code)."
             "15105", "15111", "15123" -> "That address or device already has a reservation (code $code)."
@@ -257,7 +258,8 @@ class RouterClient(private val host: String, private val pin: String?) {
         var sent = false
         try {
             submit(
-                "admin/firmware", "config", 240_000,
+                // Not "config" like backup and restart: the upload page has its own address.
+                "admin/firmware", "upgrade", 240_000,
                 listOf("firmware_version" to about.firmware, "hardware_version" to about.hardware, "keep" to "on", "operation" to "firmware"),
                 firmware, "image", fileAfter = 3,
             ) {

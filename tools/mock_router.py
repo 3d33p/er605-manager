@@ -138,8 +138,11 @@ class Router(http.server.BaseHTTPRequestHandler):
         """The firmware pages send plain forms, in this exact field order."""
         names, form = [k for k, _ in parts], dict(parts)
         print(page, names, {k: len(v) for k, v in parts}, flush=True)
-        if not token or token != Router.session or page != "admin/firmware?form=config":
+        if not token or token != Router.session or not page.startswith("admin/firmware?form="):
             return self.reply("Forbidden", 403)
+        # Like the real router: backup and firmware uploads have separate addresses.
+        if not page.endswith({b"backup": "=config", b"firmware": "=upgrade"}[form["operation"]]):
+            return self.reply({"error_code": "1014"})
         if names == ["operation", "pwd"] and form["operation"] == b"backup":
             if form["pwd"] != b"0":
                 plain = pow(int(form["pwd"], 16), D, N).to_bytes((N.bit_length() + 7) // 8, "big").rstrip(b"\0")
