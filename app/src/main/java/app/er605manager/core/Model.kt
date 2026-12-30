@@ -1,7 +1,5 @@
 package app.er605manager.core
 
-import java.net.URLDecoder
-import java.net.URLEncoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -23,10 +21,13 @@ data class Lan(val id: String, val label: String, val ip: String, val mask: Stri
 
 data class Home(
     val wans: List<Wan>, val lans: List<Lan>, val cpu: Int, val memory: Int,
-    val cpuHistory: List<Int>, val uptime: Long,
+    val cpuHistory: List<Int>, val uptime: Long, val ports: List<EthernetPort>,
 ) {
     val online get() = wans.any { it.online }
 }
+
+/** A socket on the router. [speed] is null with nothing plugged in. */
+data class EthernetPort(val number: String, val speed: String?)
 
 data class About(val model: String, val hardware: String, val firmware: String)
 
@@ -52,10 +53,13 @@ data class Forward(
 ) : Entry
 
 data class Tunnel(
-    override val raw: JsonObject, override val index: Int,
-    val id: String, val name: String, val address: String, val port: String,
+    val name: String, val address: String, val port: String,
     val enabled: Boolean, val received: String, val sent: String,
-) : Entry
+    /** The same tunnel on the router's VPN server page, which is where it's switched on and off. */
+    val server: VpnServer?,
+)
+
+data class VpnServer(override val raw: JsonObject, override val index: Int) : Entry
 
 data class Peer(
     val name: String, val address: String, val enabled: Boolean,
@@ -67,13 +71,13 @@ data class Ddns(
     val service: DdnsService, val domain: String, val wan: String, val state: String, val enabled: Boolean,
 ) : Entry
 
-enum class DdnsService(val path: String, val label: String) {
-    TpLink("tpddns", "TP-Link"), NoIp("noipddns", "No-IP"), DynDns("dynddns", "DynDNS"),
-    PeanutHull("phddns", "Peanut Hull"), Comexe("cmxddns", "Comexe"), Custom("customddns", "Custom"),
+enum class DdnsService(val grid: Grid, val label: String) {
+    NoIp(Grid.NoIp, "No-IP"), DynDns(Grid.DynDns, "DynDNS"), PeanutHull(Grid.PeanutHull, "Peanut Hull"),
+    Comexe(Grid.Comexe, "Comexe"), Custom(Grid.CustomDdns, "Custom"),
 }
 
 object Parse {
-    fun home(interfaces: JsonElement?, usage: JsonElement?, time: JsonElement?): Home {
+    fun home(interfaces: JsonElement?, usage: JsonElement?, time: JsonElement?, switch: JsonElement?): Home {
         val all = interfaces.asObject().objects("normal")
         val load = usage.asObject()
         val cores = load["cpu_usage"].asObject().values.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
@@ -88,6 +92,7 @@ object Parse {
             memory = load["mem_usage"].asObject().text("mem").toIntOrNull() ?: 0,
             cpuHistory = List(length) { i -> history.map { it[i] }.averageInt() },
             uptime = time.asObject().text("run").toLongOrNull() ?: 0,
+            ports = ports(switch),
         )
     }
 
@@ -113,7 +118,7 @@ object Parse {
     }
 
     fun reservations(e: JsonElement?) = e.asObjects().mapIndexed { i, o ->
-        Reservation(o, i, o.text("id"), normalMac(o.text("mac")), o.text("ip"), decode(o.text("note")),
+        Reservation(o, i, o.text("id"), normalMac(o.text("mac")), o.text("ip"), unescapeNote(o.text("note")),
             o.text("interface"), o.on("enable"))
     }
 
@@ -124,7 +129,7 @@ object Parse {
             val mac = normalMac(o.text("macaddr"))
             val saved = byMac[mac]
             Device(
-                name = saved?.note?.ifEmpty { null } ?: decode(o.text("name")).ifEmpty { "Unnamed device" },
+                name = saved?.note?.ifEmpty { null } ?: unescapeNote(o.text("name")).ifEmpty { "Unnamed device" },
                 ip = o.text("ipaddr"), mac = mac, lan = lans.find { inSubnet(o.text("ipaddr"), it.ip, it.mask) },
                 leaseLeft = shortLease(o.text("leasetime")), reservation = saved,
             )
@@ -148,18 +153,28 @@ object Parse {
     }
 
     fun forwards(e: JsonElement?) = e.asObjects().mapIndexed { i, o ->
-        Forward(o, i, decode(o.text("name")), o.text("external_port"), o.text("internal_port"), o.text("ipaddr"),
+        Forward(o, i, unescapeNote(o.text("name")), o.text("external_port"), o.text("internal_port"), o.text("ipaddr"),
             o.text("protocol").uppercase(), o.texts("interface"), o.on("enable"))
     }
 
-    fun tunnels(e: JsonElement?) = e.asObjects().mapIndexed { i, o ->
-        Tunnel(o, i, o.text("id"), o.text("name"), o.text("local_ipaddr"), o.text("listen_port"),
-            o.on("status"), o.text("rx"), o.text("tx"))
+    fun tunnels(e: JsonElement?, servers: JsonElement?): List<Tunnel> {
+        val all = servers.asObjects().mapIndexed { i, o -> VpnServer(o, i) }
+        return e.asObjects().map { o ->
+            val sid = o.text("sid")
+            Tunnel(
+                o.text("name"), o.text("local_ipaddr"), o.text("listen_port"), o.on("status"), o.text("rx"), o.text("tx"),
+                all.singleOrNull { sid.isNotEmpty() && it.raw.text("sid") == sid && it.raw.text("vpn_type") == "wireguard" },
+            )
+        }
+    }
+
+    fun ports(e: JsonElement?) = e.asObjects().map { o ->
+        EthernetPort(o.text("port"), o.text("speed").takeIf { o.text("state") == "connected" })
     }
 
     fun peers(e: JsonElement?) = e.asObjects().map { o ->
         Peer(
-            decode(o.text("client_name").ifEmpty { o.text("name") }).ifEmpty { "Peer ${o.text("id")}" },
+            unescapeNote(o.text("client_name").ifEmpty { o.text("name") }).ifEmpty { "Peer ${o.text("id")}" },
             o.text("localIp").ifEmpty { o.text("allowed_address") }, o.on("status"),
             shortAgo(o.text("last_handshake")), o.text("rx"), o.text("tx"),
         )
@@ -169,35 +184,6 @@ object Parse {
         Ddns(o, i, service, o.text("domain").ifEmpty { o.text("name") },
             o.text("t_label").ifEmpty { o.text("interface") },
             o.text("connState").ifEmpty { o.text("state") }, o.on("enable"))
-    }
-}
-
-/** Builds the records that get written back. */
-object Change {
-    fun reservation(old: Reservation?, mac: String, ip: String, note: String, lan: String): JsonObject =
-        (old?.raw ?: JsonObject(emptyMap()).with("bind" to "1", "ip_bind" to "on", "dhcp_option_bind" to "off"))
-            .with("mac" to normalMac(mac), "ip" to ip, "note" to encode(note), "interface" to lan, "enable" to "on")
-
-    fun dhcp(old: Dhcp, enabled: Boolean, start: String, end: String, lease: String, dns1: String, dns2: String): JsonObject {
-        val base = (old.raw - setOf("maxleases")).with(
-            "enable" to if (enabled) "on" else "off", "leasetime" to lease,
-            "pri_dns" to dns1.ifEmpty { null }, "snd_dns" to dns2.ifEmpty { null },
-        )
-        val pools = old.raw.objects("ipRangePool")
-        if (pools.isEmpty()) return base.with("ipaddr_start" to start, "ipaddr_end" to end)
-        val first = pools.first().with("start" to start, "end" to end)
-        return JsonObject(base + ("ipRangePool" to JsonArray(listOf(first) + pools.drop(1))))
-    }
-
-    fun forward(
-        old: Forward?, name: String, external: String, internal: String, ip: String,
-        protocol: String, wans: List<String>, enabled: Boolean,
-    ): JsonObject {
-        val base = (old?.raw ?: JsonObject(emptyMap())).with(
-            "name" to name, "external_port" to external, "internal_port" to internal, "ipaddr" to ip,
-            "protocol" to protocol, "enable" to if (enabled) "on" else "off",
-        )
-        return JsonObject(base + ("interface" to JsonArray(wans.map(::JsonPrimitive))))
     }
 }
 
@@ -217,28 +203,28 @@ object Check {
     fun mac(value: String) =
         if (Regex("([0-9A-F]{2}-){5}[0-9A-F]{2}").matches(normalMac(value))) null else "Enter a MAC like AA-BB-CC-11-22-33"
 
-    fun ports(value: String): String? {
-        val parts = value.split("-").map { it.trim().toIntOrNull() }
-        val ok = parts.size in 1..2 && parts.all { it != null && it in 1..65535 } &&
-            (parts.size == 1 || parts[0]!! <= parts[1]!!)
-        return if (ok) null else "Enter a port, or a range like 5000-5010"
-    }
+    private fun ranges(value: String): List<IntRange>? = value.split(",").map { part ->
+        val ends = part.split("-").map { p -> p.takeIf { it.matches(Regex("[1-9][0-9]{0,4}")) }?.toInt()?.takeIf { it <= 65535 } ?: return null }
+        if (ends.size > 2 || ends.first() > ends.last()) return null
+        ends.first()..ends.last()
+    }.takeIf { it.size <= 3 }
 
-    /** The external and internal ranges have to be the same length. */
-    fun portPair(external: String, internal: String): String? {
-        fun size(v: String) = v.split("-").map { it.trim().toInt() }.let { it.last() - it.first() }
-        return ports(internal) ?: if (ports(external) == null && size(external) != size(internal))
-            "Must cover as many ports as the external side" else null
+    fun ports(value: String) = if (ranges(value) != null) null else "Enter a port, or a range like 5000-5010"
+
+    /** The outside and device ranges have to be the same length. */
+    fun portPair(external: String, internal: String): String? = ports(internal) ?: run {
+        val sizes = ranges(external)?.map { it.count() }
+        if (sizes != null && sizes != ranges(internal)!!.map { it.count() }) "Must cover as many ports as the outside" else null
     }
 
     fun name(value: String) = when {
         value.isBlank() -> "Enter a name"
-        !Regex("[A-Za-z0-9_-]{1,28}").matches(value) -> "Use letters, digits, - and _ only, up to 28"
+        !Regex("[A-Za-z0-9_]{1,32}").matches(value) -> "Use up to 32 letters, digits and _"
         else -> null
     }
 
     fun lease(value: String) =
-        if (value.toIntOrNull()?.let { it in 1..2880 } == true) null else "Enter 1 to 2880 minutes"
+        if (value.toIntOrNull()?.let { it in 1..10080 } == true) null else "Enter 1 to 10080 minutes"
 }
 
 fun ipNumber(ip: String): Long? {
@@ -258,12 +244,6 @@ fun inSubnet(ip: String, network: String, mask: String): Boolean {
 fun normalMac(mac: String) = mac.trim().uppercase().replace(':', '-')
 
 private fun List<Int>.averageInt() = if (isEmpty()) 0 else average().toInt()
-
-/** Comments come back percent-encoded, such as `Tapo%20C210`. */
-fun decode(value: String): String =
-    runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
-
-fun encode(value: String): String = URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
 
 /** `18:21:18` becomes `18 h 21 min`. */
 fun shortLease(value: String): String? {

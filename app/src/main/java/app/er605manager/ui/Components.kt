@@ -233,10 +233,6 @@ fun EditSheet(
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             content()
-            if (!BuildConfig.EDITING) {
-                Text("This version is view-only. Saving comes in the next one.", color = MaterialTheme.colorScheme.primary)
-                return@Column
-            }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (deleteLabel != null) OutlinedButton(
                     onDelete, Modifier.heightIn(min = 56.dp), enabled = !saving,

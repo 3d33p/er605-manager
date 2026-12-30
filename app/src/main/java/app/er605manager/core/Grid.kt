@@ -1,0 +1,147 @@
+package app.er605manager.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * A list on one of the router's pages. Each page sends back only the [fields] it knows about,
+ * and names entries by [key], or by position when there is none. All of this, including which
+ * fields go where, is taken from the page code of ER605 v2 firmware 2.4.5.
+ */
+enum class Grid(
+    val path: String, val form: String, val key: String, fields: String,
+    private val keepKeyInOld: Boolean = false, private val extra: String? = null,
+) {
+    Reservations(
+        "admin/dhcps", "reservation", "id",
+        "interface mac ip_bind ip dhcp_option_bind option60 option66 option138 option150 option159 option160 " +
+            "option176 option242 note enable bind id",
+        extra = "interface",
+    ),
+    Forwards("admin/nat", "vs", "key", "name interface wan_ip external_port internal_port ipaddr protocol enable t_label"),
+    Lans(
+        "admin/dhcps", "lan", "vlanid",
+        "cid default name ipaddr netmask mode isolation vlanid igmp_snooping enable ipRangePool leasetime gateway " +
+            "domain pri_dns snd_dns option2 option42 next_server option60 option66 option67 option138 option150 " +
+            "option159 option160 option176 option242 option252 old_ipaddr dhcp_mode relay_enable " +
+            "relay_server_ipaddr dhcp_opts",
+        keepKeyInOld = true,
+    ),
+    VpnServers(
+        "admin/vpn_server", "vpn_server", "key",
+        "sid bindif ipsecenc presharekey networktype custom_network local_network authtype ldap_profile dnsStatus " +
+            "ms_dns1 ms_dns2 netmode maxsessions remotesubnet name vpn_type status ipPoolType ip_pool start_ip end_ip " +
+            "mppeencryption account_pwd full_mode proto cid serverIp serverIp_enable mtu listen_port " +
+            "listen_port_wireguard private_key public_key wg_ippool alive_time users new_users choose_device_as " +
+            "remote_peer negotiation_strategy ike_version ike_proposal_1 ike_proposal_2 ike_proposal_3 ike_proposal_4 " +
+            "exchange_mode connection_type config_mode local_id_type local_id_value remote_id_type remote_id_value " +
+            "ikelifetime dpd_interval dpd_enable mode ph2_proposal_1 ph2_proposal_2 ph2_proposal_3 ph2_proposal_4 pfs " +
+            "lifetime peers auth_type group user_group spare idle_time vpn_redirect username_lock_enable " +
+            "username_error_time username_expire_time ip_lock_enable ip_error_time ip_expire_time",
+    ),
+    NoIp("admin/noipddns", "noipddns", "key", DDNS),
+    DynDns("admin/dynddns", "dynddns", "key", DDNS),
+    PeanutHull("admin/phddns", "phddns", "key", "$DDNS userType"),
+    Comexe("admin/cmxddns", "cmxddns", "key", DDNS),
+    CustomDdns("admin/customddns", "customddns", "key", DDNS);
+
+    private val fields = fields.split(" ").toSet()
+
+    /** What the page remembers of an entry. */
+    private fun known(raw: JsonObject) = JsonObject(raw.filterKeys { it in fields })
+
+    private fun old(entry: Entry) = known(entry.raw).let { if (keepKeyInOld) it else it - setOf(key) }
+
+    private fun keyOf(entry: Entry) = entry.raw.text(key).ifEmpty { "key-${entry.index}" }
+
+    fun add(count: Int, new: JsonObject) = RouterClient.request("add", buildJsonObject {
+        put("index", count)
+        put("old", "add")
+        put("new", new)
+        put(key, "add")
+    })
+
+    fun edit(entry: Entry, new: JsonObject) = RouterClient.request("set", buildJsonObject {
+        put("index", entry.index)
+        put("old", old(entry))
+        put("new", new)
+        put(key, keyOf(entry))
+    })
+
+    /** A page's on/off switch sends the remembered entry back with that one field changed. */
+    fun switch(entry: Entry, field: String, on: Boolean) =
+        edit(entry, old(entry).with(field to if (on) "on" else "off"))
+
+    fun delete(entry: Entry) = RouterClient.request("delete", buildJsonObject {
+        put("key", keyOf(entry))
+        put("index", entry.index.toString())
+        if (extra != null) put("extraKey", entry.raw.text(extra))
+    })
+}
+
+private const val DDNS = "interface name passwd interval enable connState domain t_label"
+
+/** Builds the values a page's form would send. */
+object Change {
+    fun reservation(old: Reservation?, mac: String, ip: String, note: String, lan: String): JsonObject {
+        val form = setOf(
+            "interface", "mac", "ip_bind", "ip", "dhcp_option_bind", "option60", "option66", "option138", "option150",
+            "option159", "option160", "option176", "option242", "note", "enable", "bind",
+        )
+        // "bind" also adds the device to the firewall's IP-MAC list, which a plain reservation doesn't need.
+        val base = old?.raw?.let { raw -> JsonObject(raw.filterKeys { it in form }) }
+            ?: JsonObject(emptyMap()).with("bind" to "0", "dhcp_option_bind" to "off")
+        return base.with(
+            "interface" to lan, "mac" to normalMac(mac), "ip_bind" to "on", "ip" to ip,
+            "note" to escapeNote(note.trim()), "enable" to "on",
+        )
+    }
+
+    fun dhcp(old: Dhcp, enabled: Boolean, start: String, end: String, lease: String, dns1: String, dns2: String): JsonObject {
+        val form = setOf(
+            "default", "name", "ipaddr", "netmask", "mode", "isolation", "vlanid", "igmp_snooping", "enable", "leasetime",
+            "gateway", "domain", "pri_dns", "snd_dns", "option2", "option42", "next_server", "option60", "option66",
+            "option67", "option138", "option150", "option159", "option160", "option176", "option242", "option252",
+            "dhcp_mode", "relay_enable", "relay_server_ipaddr",
+        )
+        // Form fields are always text, even where the router reported a number.
+        val base = JsonObject(old.raw.filterKeys { it in form }.mapValues { (k, v) ->
+            if (v is JsonPrimitive) JsonPrimitive(old.raw.text(k)) else v
+        })
+        val pools = old.raw.objects("ipRangePool")
+        val first = (pools.firstOrNull() ?: JsonObject(emptyMap())).with("start" to start, "end" to end)
+        return JsonObject(
+            base.with(
+                "enable" to if (enabled) "on" else "off", "leasetime" to lease, "pri_dns" to dns1, "snd_dns" to dns2,
+                // The page sends the ranges as text and the options as a list.
+                "ipRangePool" to JsonArray(listOf(first) + pools.drop(1)).toString(),
+            ) + ("dhcp_opts" to JsonArray(old.raw.objects("dhcp_opts").map { it - setOf("id") })),
+        )
+    }
+
+    fun forward(
+        name: String, external: String, internal: String, ip: String, protocol: String, wans: List<String>, enabled: Boolean,
+    ): JsonObject = JsonObject(
+        JsonObject(emptyMap()).with(
+            "name" to name, "external_port" to external, "internal_port" to internal, "ipaddr" to ip,
+            "protocol" to protocol, "enable" to if (enabled) "on" else "off",
+        ) + ("interface" to (wans.singleOrNull()?.let(::JsonPrimitive) ?: JsonArray(wans.map(::JsonPrimitive)))),
+    )
+}
+
+/** Comments use JavaScript's old `escape()` format, such as `Tapo%20C210` or `%u20B9`. */
+fun escapeNote(text: String): String = buildString {
+    for (c in text) when {
+        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "@*_+-./" -> append(c)
+        c.code < 256 -> append("%%%02X".format(c.code))
+        else -> append("%%u%04X".format(c.code))
+    }
+}
+
+fun unescapeNote(text: String): String =
+    Regex("%u([0-9A-Fa-f]{4})|%([0-9A-Fa-f]{2})").replace(text) { m ->
+        (m.groupValues[1].ifEmpty { m.groupValues[2] }).toInt(16).toChar().toString()
+    }

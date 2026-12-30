@@ -10,6 +10,7 @@ import app.er605manager.core.DdnsService
 import app.er605manager.core.Device
 import app.er605manager.core.Dhcp
 import app.er605manager.core.Forward
+import app.er605manager.core.Grid
 import app.er605manager.core.Home
 import app.er605manager.core.Parse
 import app.er605manager.core.Peer
@@ -17,7 +18,6 @@ import app.er605manager.core.Reservation
 import app.er605manager.core.RouterClient
 import app.er605manager.core.RouterException
 import app.er605manager.core.Tunnel
-import app.er605manager.core.with
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -39,6 +39,7 @@ data class TrustQuestion(val pin: String, val changed: Boolean)
 
 data class UiState(
     val phase: Phase = Phase.SignIn,
+    val theme: Theme = Theme.System,
     val error: String? = null,
     val trust: TrustQuestion? = null,
     val refreshing: Boolean = false,
@@ -53,14 +54,14 @@ data class UiState(
     val peers: List<Peer> = emptyList(),
     val ddns: List<Ddns> = emptyList(),
 ) {
-    val canEdit get() = phase == Phase.Ready && BuildConfig.EDITING
+    val canEdit get() = phase == Phase.Ready
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(UiState(theme = saved.theme))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -72,6 +73,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var page = Page.Home
     private var connecting: Job? = null
     private var polling: Job? = null
+    private var leaving: Job? = null
 
     init {
         saved.password()?.let { current = SignIn(saved.host, saved.user, it, true) }
@@ -79,6 +81,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onStart() {
         val phase = _state.value.phase
+        // Still signed in, for example after a very quick switch. A second sign-in would be refused.
+        if (client != null && phase == Phase.Ready) return startPolling()
         if (current != null && phase != Phase.Restarting && _state.value.trust == null) connect()
     }
 
@@ -87,9 +91,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         polling?.cancel()
         if (_state.value.phase == Phase.Restarting) return
         connecting?.cancel()
+        leave()
+    }
+
+    private fun leave() {
         val old = client ?: return
         client = null
-        viewModelScope.launch { old.signOut() }
+        leaving = viewModelScope.launch { if (old.signOut()) saved.session = null }
+    }
+
+    fun setTheme(theme: Theme) {
+        saved.theme = theme
+        _state.update { it.copy(theme = theme) }
     }
 
     fun signIn(host: String, user: String, password: String, remember: Boolean) {
@@ -116,10 +129,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connecting?.cancel()
         saved.forgetPassword()
         current = null
-        val old = client
-        client = null
-        viewModelScope.launch { old?.signOut() }
-        _state.value = UiState()
+        leave()
+        _state.update { UiState(theme = it.theme) }
     }
 
     fun connect() {
@@ -129,6 +140,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connecting = viewModelScope.launch {
             _state.update { it.copy(phase = if (it.home != null) it.phase else Phase.Connecting, error = null) }
             try {
+                leave()
+                leaving?.join()
                 open(login)
             } catch (e: Exception) {
                 fail(e)
@@ -137,9 +150,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun open(login: SignIn) {
-        val router = RouterClient(login.host, pin)
-        router.signIn(login.user, login.password)
+        var router = RouterClient(login.host, pin)
+        val earlier = saved.session
+        val resumed = earlier != null && login.host == saved.host && try {
+            router.resume(earlier)
+            router.read("admin/time", "settings") != null
+        } catch (_: RouterException.SignedOut) {
+            false
+        } catch (_: RouterException.Rejected) {
+            false
+        } catch (_: RouterException.Unexpected) {
+            false
+        }
+        if (!resumed) {
+            saved.session = null
+            router = RouterClient(login.host, pin)
+            router.signIn(login.user, login.password)
+        }
         client = router
+        saved.session = router.session
         saved.save(login.host, login.user, login.password.takeIf { login.remember }, pin!!)
         val about = Parse.about(router.read("admin/firmware", "upgrade"))
         val home = readHome(router)
@@ -151,6 +180,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         router.read("admin/interface", "status2"),
         router.readIfPresent("admin/sys_status", "all_usage"),
         router.readIfPresent("admin/time", "settings"),
+        router.readIfPresent("admin/switch", "state"),
     )
 
     private fun startPolling() {
@@ -182,7 +212,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
-                _state.value = UiState(error = e.message)
+                _state.update { UiState(theme = it.theme, error = e.message) }
             }
             else -> _state.update {
                 it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
@@ -220,9 +250,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Page.Ports -> Parse.forwards(router.read("admin/nat", "vs")).let { list -> _state.update { it.copy(forwards = list) } }
             Page.Network -> Parse.dhcp(router.read("admin/dhcps", "lan")).let { list -> _state.update { it.copy(dhcp = list) } }
             Page.Vpn -> {
-                val tunnels = Parse.tunnels(router.readIfPresent("admin/wireguard", "wireguard"))
+                val tunnels = Parse.tunnels(
+                    router.readIfPresent("admin/wireguard", "wireguard"),
+                    router.readIfPresent("admin/vpn_server", "vpn_server"),
+                )
                 val peers = Parse.peers(router.readIfPresent("admin/wireguard", "peers"))
-                val ddns = DdnsService.entries.flatMap { Parse.ddns(it, router.readIfPresent("admin/${it.path}", it.path)) }
+                val ddns = DdnsService.entries.flatMap { Parse.ddns(it, router.readIfPresent(it.grid.path, it.grid.form)) }
                 _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns) }
             }
         }
@@ -254,35 +287,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reserve(old: Reservation?, mac: String, ip: String, note: String, lan: String, onDone: () -> Unit) =
         change("Reserved $ip", onDone) { router ->
             val new = Change.reservation(old, mac, ip, note, lan)
-            if (old == null) router.add("admin/dhcps", "reservation", _state.value.reservations.size, new, "id")
-            else router.edit("admin/dhcps", "reservation", old, new, "id")
+            val grid = Grid.Reservations
+            router.send(grid, if (old == null) grid.add(_state.value.reservations.size, new) else grid.edit(old, new))
         }
 
-    fun unreserve(entry: Reservation, onDone: () -> Unit) = change("Reservation removed", onDone) {
-        it.delete("admin/dhcps", "reservation", entry, "id", entry.lan)
-    }
+    fun unreserve(entry: Reservation, onDone: () -> Unit) =
+        change("Reservation removed", onDone) { it.send(Grid.Reservations, Grid.Reservations.delete(entry)) }
 
     fun saveForward(old: Forward?, new: JsonObject, onDone: () -> Unit) = change("Rule saved", onDone) { router ->
-        if (old == null) router.add("admin/nat", "vs", _state.value.forwards.orEmpty().size, new)
-        else router.edit("admin/nat", "vs", old, new)
+        val grid = Grid.Forwards
+        router.send(grid, if (old == null) grid.add(_state.value.forwards.orEmpty().size, new) else grid.edit(old, new))
     }
 
     fun toggleForward(rule: Forward, on: Boolean) =
-        change("${rule.name} is ${onOff(on)}") { it.edit("admin/nat", "vs", rule, rule.raw.with("enable" to onOff(on))) }
+        change("${rule.name} is ${onOff(on)}") { it.send(Grid.Forwards, Grid.Forwards.switch(rule, "enable", on)) }
 
     fun deleteForward(rule: Forward, onDone: () -> Unit) =
-        change("Rule deleted", onDone) { it.delete("admin/nat", "vs", rule) }
+        change("Rule deleted", onDone) { it.send(Grid.Forwards, Grid.Forwards.delete(rule)) }
 
     fun saveDhcp(old: Dhcp, new: JsonObject, onDone: () -> Unit) =
-        change("Saved. Devices pick it up when they reconnect", onDone) { it.edit("admin/dhcps", "lan", old, new) }
+        change("Saved. Devices pick it up when they reconnect", onDone) { it.send(Grid.Lans, Grid.Lans.edit(old, new)) }
 
-    fun toggleTunnel(tunnel: Tunnel, on: Boolean) = change("${tunnel.name} is ${onOff(on)}") {
-        it.edit("admin/wireguard", "wireguard", tunnel, tunnel.raw.with("status" to onOff(on)), "id")
+    fun toggleTunnel(tunnel: Tunnel, on: Boolean) {
+        val server = tunnel.server ?: return
+        change("${tunnel.name} is ${onOff(on)}") { it.send(Grid.VpnServers, Grid.VpnServers.switch(server, "status", on)) }
     }
 
-    fun toggleDdns(entry: Ddns, on: Boolean) = change("${entry.domain} is ${onOff(on)}") {
-        it.edit("admin/${entry.service.path}", entry.service.path, entry, entry.raw.with("enable" to onOff(on)))
-    }
+    fun toggleDdns(entry: Ddns, on: Boolean) =
+        change("${entry.domain} is ${onOff(on)}") { it.send(entry.service.grid, entry.service.grid.switch(entry, "enable", on)) }
 
     private fun onOff(on: Boolean) = if (on) "on" else "off"
 
@@ -292,7 +324,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         polling?.cancel()
         connecting = viewModelScope.launch {
             try {
-                router.command("admin/system", "reboot")
+                router.reboot()
             } catch (e: RouterException.Rejected) {
                 _messages.send(e.message!!)
                 startPolling()
@@ -301,6 +333,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // The router can drop the connection as it goes down.
             }
             client = null
+            saved.session = null
             _state.update { it.copy(phase = Phase.Restarting) }
             delay(60_000)
             repeat(40) {

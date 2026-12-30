@@ -102,9 +102,18 @@ class RouterClient(private val host: String, private val pin: String?) {
         }
     }
 
-    suspend fun signOut() {
-        runCatching { locked { if (signedIn) send("admin/system", "logout", request("set")) } }
-        token = ""
+    /** False when the router couldn't be told, so the session may still be open. */
+    suspend fun signOut(): Boolean {
+        val done = !signedIn || try {
+            locked { send("admin/system", "logout", request("set")) }
+            true
+        } catch (_: RouterException.Unreachable) {
+            false
+        } catch (_: RouterException) {
+            true
+        }
+        if (done) token = ""
+        return done
     }
 
     suspend fun read(path: String, form: String): JsonElement? = locked { send(path, form, request("get")).result() }
@@ -118,16 +127,18 @@ class RouterClient(private val host: String, private val pin: String?) {
         null
     }
 
-    suspend fun command(path: String, form: String) = locked { send(path, form, request("set")).result() }
+    /** Sends a request built by [Grid]. */
+    suspend fun send(grid: Grid, body: JsonObject) = locked { send(grid.path, grid.form, body).result() }
 
-    suspend fun add(path: String, form: String, count: Int, new: JsonObject, key: String = "key") =
-        locked { send(path, form, addRequest(count, new, key)).result() }
+    suspend fun reboot() = locked { send("admin/firmware", "config", request("reboot")).result() }
 
-    suspend fun edit(path: String, form: String, old: Entry, new: JsonObject, key: String = "key") =
-        locked { send(path, form, editRequest(old, new, key)).result() }
+    /** The open session, to pick up again if Android closes the app before it can sign out. */
+    val session get() = "$token|${cookie.orEmpty()}"
 
-    suspend fun delete(path: String, form: String, entry: Entry, key: String = "key", extra: String? = null) =
-        locked { send(path, form, deleteRequest(entry, key, extra)).result() }
+    fun resume(session: String) {
+        token = session.substringBefore('|')
+        cookie = session.substringAfter('|').ifEmpty { null }
+    }
 
     private suspend fun <T> locked(block: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { block() } }
 
@@ -181,30 +192,6 @@ class RouterClient(private val host: String, private val pin: String?) {
             put("method", method)
             if (params != null) put("params", params)
         }
-
-        // These three match createParamsForGridAdd, Edit and Remove in the router's own page code.
-        fun addRequest(count: Int, new: JsonObject, key: String) = request("add", buildJsonObject {
-            put("index", count)
-            put("old", "add")
-            put("new", new)
-            put(key, "add")
-        })
-
-        fun editRequest(old: Entry, new: JsonObject, key: String) = request("set", buildJsonObject {
-            put("index", old.index)
-            put("old", old.raw)
-            put("new", new)
-            put(key, old.keyValue(key))
-        })
-
-        fun deleteRequest(entry: Entry, key: String, extra: String?) = request("delete", buildJsonObject {
-            put("key", entry.keyValue(key))
-            put("index", entry.index.toString())
-            if (extra != null) put("extraKey", extra)
-        })
-
-        /** Entries without a key get one from their position, as on the router's page. */
-        private fun Entry.keyValue(key: String) = raw.text(key).ifEmpty { "key-$index" }
 
         /** Zero-filled on the right and raised to the public exponent, with no other padding. */
         fun encrypt(text: String, modulus: String, exponent: String): String {

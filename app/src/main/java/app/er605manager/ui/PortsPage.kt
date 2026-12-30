@@ -49,7 +49,7 @@ fun PortsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClosed
     PageList(state, model, bottomSpace = true) {
         if (rules == null) item { Loading() }
         else if (rules.isEmpty()) item {
-            Empty(R.drawable.ic_ports, "No port forwards", if (BuildConfig.EDITING) "Add a rule to reach a device at home from the internet, such as a game server." else "Rules you set on the router's web page appear here. Adding them here comes in the next version.")
+            Empty(R.drawable.ic_ports, "No port forwards", "Add a rule to reach a device at home from the internet, such as a game server.")
         } else itemsIndexed(rules) { i, r ->
             ListRow(
                 r.name, "${if (r.protocol == "ALL") "TCP+UDP" else r.protocol} ${r.external}  →  ${r.ip}:${r.internal}", groupShape(i, rules.size), R.drawable.ic_ports,
@@ -84,11 +84,11 @@ private fun RuleSheet(old: Forward?, state: UiState, model: MainViewModel, onClo
         state.saving, canSave = errors.all { it == null } && chosen.isNotEmpty() && state.canEdit,
         onSave = {
             val order = wans.map { it.id }.filter { it in chosen } + chosen.filter { c -> wans.none { it.id == c } }
-            model.saveForward(old, Change.forward(old, name, external, target, ip, protocol, order, old?.enabled ?: true), onClose)
+            model.saveForward(old, Change.forward(name, external, target, ip, protocol, order, old?.enabled ?: true), onClose)
         },
         onClose = onClose, deleteLabel = if (old != null) "Delete" else null, onDelete = { askDelete = true },
     ) {
-        Field("Name", name, { name = it }, error = shown(name, errors[0]), hint = "Letters, digits, - and _")
+        Field("Name", name, { name = it }, error = shown(name, errors[0]), hint = "Letters, digits and _")
         Field("Send to device", ip, { ip = it }, keyboard = KeyboardType.Decimal, error = shown(ip, errors[3]), hint = "The device's local address")
         val picks = state.reservations.filter { it.note.isNotEmpty() }
         if (picks.isNotEmpty()) Choices(picks.map { it.ip to it.note }, setOf(ip)) { ip = it.first() }

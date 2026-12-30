@@ -58,7 +58,7 @@ fun VpnPage(state: UiState, model: MainViewModel) {
             Section(
                 t.name, Modifier.padding(bottom = 12.dp), note = "${t.address}  ·  port ${t.port}",
                 action = {
-                    Switch(t.enabled, { if (it) model.toggleTunnel(t, true) else turnOff = t }, Modifier.semantics { contentDescription = t.name }, enabled = ready)
+                    Switch(t.enabled, { if (it) model.toggleTunnel(t, true) else turnOff = t }, Modifier.semantics { contentDescription = t.name }, enabled = ready && t.server != null)
                 },
             ) {
                 Detail("Received", t.received)

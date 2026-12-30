@@ -52,16 +52,26 @@ GRIDS = {
         {"name": "Camera", "external_port": "8000-8010", "internal_port": "8000-8010", "ipaddr": "192.168.1.21",
          "protocol": "ALL", "interface": ["WAN1"], "enable": "off", "wan_ip": ""}],
     "admin/wireguard?form=wireguard": [
-        {"id": "1", "name": "Home", "local_ipaddr": "10.1.0.1", "listen_port": "51820", "status": "on",
+        {"id": "1", "sid": "22", "name": "Home", "local_ipaddr": "10.1.0.1", "listen_port": "51820", "status": "on",
          "private_key": "not-a-real-key", "rx": "16.4 KiB", "tx": "22.4 MiB"}],
     "admin/wireguard?form=peers": [
         {"id": "1", "client_name": "Phone", "localIp": "10.1.0.2", "status": "on",
          "last_handshake": " 2 minutes, 4 seconds ago"},
         {"id": "2", "client_name": "Laptop", "localIp": "10.1.0.3", "status": "on",
          "last_handshake": " 3 days, 18 hours, 56 minutes, 23 seconds ago"}],
+    "admin/vpn_server?form=vpn_server": [
+        {"sid": "11", "name": "Old_server", "vpn_type": "l2tp", "status": "off", "users": ["a"]},
+        {"sid": "22", "name": "Home", "vpn_type": "wireguard", "status": "on", "listen_port_wireguard": "51820",
+         "private_key": "not-a-real-key", "peers": [{"client_name": "Phone"}], ".type": "hidden"}],
     "admin/customddns?form=customddns": [
         {"name": "home", "domain": "home.example.com", "interface": "WAN1", "t_label": "WAN1",
          "connState": "Online", "enable": "on", "passwd": "x"}],
+}
+# Fields each page doesn't know about, so must never send back, and how it names entries.
+HIDDEN = {
+    "admin/dhcps?form=lan": ("vlanid", {"maxleases", "allowInternetAccess"}),
+    "admin/dhcps?form=reservation": ("id", {"id"}),
+    "admin/vpn_server?form=vpn_server": ("key", {".type"}),
 }
 LEASES = [(1, "ap", "192.168.0.2"), (2, "server", "192.168.0.5"), (4, "Pixel-9", "192.168.0.118"),
           (5, "Work-laptop", "192.168.0.101"), (3, "C210", "192.168.1.21"), (6, "Living-room-TV", "192.168.1.60"),
@@ -84,6 +94,8 @@ def fixed():
             "t_proto": "pppoe", "online_state": "0", "t_isup": False, "macaddr": mac(201), "t_name": "WAN2", "t_label": "WAN/LAN2"}]},
         "admin/sys_status?form=all_usage": {"cpu_usage": {"core1": 7, "core2": 12}, "mem_usage": {"mem": 33},
                                             "cpu_log": {"core1": cpu(1), "core2": cpu(2)}},
+        "admin/switch?form=state": [{"port": str(i), "state": "connected" if i < 5 else "disconnected",
+                                     "speed": {1: "1000M", 4: "100M"}.get(i, "1000M") if i < 5 else "---"} for i in range(1, 6)],
         "admin/time?form=settings": {"run": int(time.time() - BOOT)},
         "admin/dhcps?form=client": [{"macaddr": mac(n), "name": name, "ipaddr": ip, "leasetime": "%d:21:35" % n,
                                      "interface": "lan"} for n, name, ip in LEASES],
@@ -131,6 +143,9 @@ class Router(http.server.BaseHTTPRequestHandler):
         if page == "admin/system?form=logout":
             Router.session = None
             return self.ok()
+        if page == "admin/firmware?form=config" and method == "reboot":
+            Router.session = None
+            return self.ok()
         if method == "get":
             if page in GRIDS:
                 return self.ok(GRIDS[page], others={"max_rules": 64})
@@ -139,13 +154,26 @@ class Router(http.server.BaseHTTPRequestHandler):
         grid = GRIDS.get(page)
         if grid is None:
             return self.reply({"error_code": "1014"})
+        key, hidden = HIDDEN.get(page, ("key", set()))
+        if key not in params and method != "delete":
+            return self.reply({"error_code": "15101"})
+        if hidden & set(params.get("new", {})):
+            return self.reply({"error_code": "15102"})
         if method == "add" and params["old"] == "add":
             entry = dict(params["new"])
             if "id" in params:
                 entry["id"] = str(1 + max([int(e["id"]) for e in grid] or [0]))
+            if "nat" in page and isinstance(entry["interface"], str):
+                entry["interface"] = [entry["interface"]]
             grid.insert(params["index"], entry)
-        elif method == "set" and grid[params["index"]] == params["old"]:
-            grid[params["index"]] = params["new"]
+        elif method == "set" and params["old"] == {k: v for k, v in grid[params["index"]].items() if k not in hidden}:
+            new = dict(params["new"])
+            for name in ("ipRangePool", "interface"):  # some pages send lists as text
+                if name == "ipRangePool" and name in new:
+                    new[name] = json.loads(new[name])
+            grid[params["index"]].update(new)
+            if "vpn_server" in page:
+                GRIDS["admin/wireguard?form=wireguard"][0]["status"] = new["status"]
         elif method == "delete" and params["index"].isdigit():
             grid.pop(int(params["index"]))
         else:

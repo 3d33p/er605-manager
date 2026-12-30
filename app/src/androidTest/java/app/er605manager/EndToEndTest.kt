@@ -43,6 +43,11 @@ class EndToEndTest {
         ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo().performClick()
         wait("Internet is on")
         shot("home")
+        // Rotating must keep the session, because the router refuses a second one.
+        ui.activityRule.scenario.recreate()
+        wait("Internet is on")
+        Thread.sleep(6000)
+        ui.onNodeWithText("Retry").assertDoesNotExist()
 
         tab("Devices")
         wait("Pixel-9")
@@ -99,7 +104,22 @@ class EndToEndTest {
         tab("Home")
         wait("Internet is on")
         Thread.sleep(6000)
-        ui.onNodeWithText("someone", substring = true, ignoreCase = true).assertDoesNotExist()
-        shot("home-again")
+        ui.onNodeWithText("Retry").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        shot("settings")
+        ui.onNodeWithText("Dark").performClick()
+        shot("settings-dark")
+        androidx.test.espresso.Espresso.pressBack()
+        shot("home-dark")
+        ui.onNode(hasScrollAction()).performScrollToNode(hasText("Restart router"))
+        shot("home-dark-bottom")
+        for (name in listOf("Devices", "Ports", "Network", "VPN")) {
+            tab(name)
+            shot("dark-$name")
+        }
+        tab("Devices")
+        wait("Work-laptop")
+        ui.onNodeWithText("Work-laptop").performClick()
+        shot("dark-sheet")
     }
 }

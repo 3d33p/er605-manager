@@ -156,6 +156,7 @@ private fun ErrorCard(text: String, action: @Composable () -> Unit = {}) {
 private fun Main(state: UiState, model: MainViewModel) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var addRule by remember { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     var askSignOut by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(page) { model.show(page) }
@@ -169,7 +170,7 @@ private fun Main(state: UiState, model: MainViewModel) {
         topBar = {
             TopAppBar(
                 title = { Text(page.title()) },
-                actions = { if (page == Page.Home) IconButton({ askSignOut = true }) { AppIcon(R.drawable.ic_signout, "Sign out") } },
+                actions = { IconButton({ settings = true }) { AppIcon(R.drawable.ic_settings, "Settings") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -202,8 +203,30 @@ private fun Main(state: UiState, model: MainViewModel) {
             }
         }
     }
+    if (settings) SettingsSheet(state, model, onSignOut = { settings = false; askSignOut = true }) { settings = false }
     if (askSignOut) Confirm("Sign out?", "The app forgets your password. You can sign in again any time.", "Sign out") {
         askSignOut = false
         if (it) model.signOut()
+    }
+}
+
+@Composable
+private fun SettingsSheet(state: UiState, model: MainViewModel, onSignOut: () -> Unit, onClose: () -> Unit) {
+    ModalBottomSheet(onClose) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Settings", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Text("Theme", style = MaterialTheme.typography.titleSmall)
+            Choices(
+                listOf(Theme.System.name to "Same as phone", Theme.Light.name to "Light", Theme.Dark.name to "Dark"),
+                setOf(state.theme.name),
+            ) { model.setTheme(Theme.valueOf(it.first())) }
+            Detail("Signed in to", model.saved.host)
+            Detail("App version", BuildConfig.VERSION_NAME)
+            OutlinedButton(onSignOut, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                AppIcon(R.drawable.ic_signout)
+                Spacer(Modifier.width(8.dp))
+                Text("Sign out")
+            }
+        }
     }
 }

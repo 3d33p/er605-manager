@@ -11,6 +11,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+enum class Theme { System, Light, Dark }
+
 /** The router's address, trusted certificate and sign-in. The password is encrypted with a key held by Android. */
 class SavedRouter(context: Context) {
     private val prefs = context.getSharedPreferences("router", Context.MODE_PRIVATE)
@@ -19,16 +21,24 @@ class SavedRouter(context: Context) {
     val user get() = prefs.getString("user", null) ?: "admin"
     val pin get() = prefs.getString("pin", null)
 
-    fun password(): String? = runCatching {
-        val stored = Base64.decode(prefs.getString("password", null) ?: return null, Base64.NO_WRAP)
+    var theme: Theme
+        get() = Theme.entries.find { it.name == prefs.getString("theme", null) } ?: Theme.System
+        set(value) = prefs.edit { putString("theme", value.name) }
+
+    fun password() = secret("password")
+
+    /** A session that hasn't been signed out yet. */
+    var session: String?
+        get() = secret("session")
+        set(value) = prefs.edit { putString("session", value?.let(::encrypt)) }
+
+    private fun secret(name: String): String? = runCatching {
+        val stored = Base64.decode(prefs.getString(name, null) ?: return null, Base64.NO_WRAP)
         cipher(Cipher.DECRYPT_MODE, stored.copyOf(12)).doFinal(stored.copyOfRange(12, stored.size)).decodeToString()
     }.getOrNull()
 
     fun save(host: String, user: String, password: String?, pin: String) {
-        val encrypted = password?.let {
-            val cipher = cipher(Cipher.ENCRYPT_MODE, null)
-            Base64.encodeToString(cipher.iv + cipher.doFinal(it.toByteArray()), Base64.NO_WRAP)
-        }
+        val encrypted = password?.let(::encrypt)
         prefs.edit {
             putString("host", host)
             putString("user", user)
@@ -38,6 +48,11 @@ class SavedRouter(context: Context) {
     }
 
     fun forgetPassword() = prefs.edit { remove("password") }
+
+    private fun encrypt(text: String): String {
+        val cipher = cipher(Cipher.ENCRYPT_MODE, null)
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(text.toByteArray()), Base64.NO_WRAP)
+    }
 
     private fun cipher(mode: Int, iv: ByteArray?): Cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
         if (iv == null) init(mode, key()) else init(mode, key(), GCMParameterSpec(128, iv))

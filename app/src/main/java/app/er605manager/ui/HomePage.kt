@@ -72,6 +72,11 @@ fun HomePage(state: UiState, model: MainViewModel) {
                 Modifier.padding(bottom = 2.dp), highlighted = wan.online,
             ) { Pill(if (wan.online) "Online" else if (wan.linked) "No internet" else "Down", wan.online) }
         }
+        if (home.ports.isNotEmpty()) item {
+            Section("Ethernet ports", Modifier.padding(top = 12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { home.ports.forEach { Socket(it, Modifier.weight(1f)) } }
+            }
+        }
         item {
             Section("Router", Modifier.padding(top = 12.dp)) {
                 Detail("Model", state.about?.hardware.orEmpty())
@@ -169,5 +174,25 @@ private fun LoadChart(values: List<Int>) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
         Text("Peak ${values.max()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Now ${values.last()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Socket(port: EthernetPort, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val speed = when (port.speed) {
+        null -> "Empty"
+        "1000M" -> "1 Gb/s"
+        else -> port.speed.replace("M", " Mb/s")
+    }
+    Surface(
+        modifier.clearAndSetSemantics { contentDescription = "Port ${port.number}, $speed" }, RoundedCornerShape(16.dp),
+        color = if (port.speed != null) colors.primaryContainer else colors.surfaceContainerHighest,
+        contentColor = if (port.speed != null) colors.onPrimaryContainer else colors.onSurfaceVariant,
+    ) {
+        Column(Modifier.padding(vertical = 12.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(port.number, style = MaterialTheme.typography.titleMedium)
+            Text(speed, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
     }
 }

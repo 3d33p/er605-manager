@@ -7,8 +7,9 @@ An Android app for the TP-Link ER605 router in standalone mode, with no Omada co
 - **Ports**: add, edit, switch and delete port forwarding rules.
 - **Network**: change DHCP ranges, lease times and DNS. WAN and LAN addresses are view-only.
 - **VPN**: WireGuard peers and dynamic DNS, with on and off switches.
+- Light and dark themes that follow your phone, or your own choice.
 
-> **Early version.** 0.1 is view-only apart from restarting the router. Editing follows once the save formats are confirmed on a real router. TP-Link has no public API for this, so the app uses the same requests as the router's web page. A firmware update can break it.
+> **Early version.** TP-Link has no public API for this, so the app sends the same requests as the router's web page, matched to ER605 v2 firmware 2.4.5. A firmware update can break it. Back up the router's settings on its web page before you make changes.
 
 ## How it stays safe
 

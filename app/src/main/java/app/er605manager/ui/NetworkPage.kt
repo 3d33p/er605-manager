@@ -55,7 +55,7 @@ fun NetworkPage(state: UiState, model: MainViewModel) {
         items(networks) { n ->
             Section(
                 n.name, Modifier.padding(bottom = 12.dp), note = "${n.ip}  ·  VLAN ${n.vlan}",
-                action = { if (state.canEdit) FilledTonalIconButton({ editing = n }) { AppIcon(R.drawable.ic_edit, "Edit ${n.name}") } },
+                action = { FilledTonalIconButton({ editing = n }, enabled = state.canEdit) { AppIcon(R.drawable.ic_edit, "Edit ${n.name}") } },
             ) {
                 Detail("Gives out addresses", if (n.enabled) "On" else "Off")
                 if (n.enabled) {
