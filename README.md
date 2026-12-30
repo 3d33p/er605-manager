@@ -2,20 +2,21 @@
 
 An Android app for the TP-Link ER605 router in standalone mode, with no Omada controller needed.
 
-- **Home**: internet status for each WAN, CPU and memory, uptime, firmware update check, and a restart button.
-- **Devices**: who has an address, with search. Tap one to reserve its IP.
-- **Ports**: add, edit, switch and delete port forwarding rules.
+- **Home**: internet status for each WAN, CPU and memory, and uptime.
+- **Devices**: who has an address, with search. Tap one to reserve its IP or block it.
 - **Network**: change DHCP ranges, lease times and DNS. WAN and LAN addresses are view-only.
 - **VPN**: WireGuard peers and dynamic DNS, with on and off switches.
+- **More**: firmware updates, settings backup, restart, and port forwarding.
 - Light and dark themes that follow your phone, or your own choice.
 
 > **Early version.** TP-Link has no public API for this, so the app sends the same requests as the router's web page, matched to ER605 v2 firmware 2.4.5. A firmware update can break it. Back up the router's settings on its web page before you make changes.
 
 ## How it stays safe
 
-- The app talks only to your router. The one exception is **Check for firmware update**, which reads TP-Link's download page when you tap it. There is no cloud, account or tracking.
+- The app talks only to your router. The one exception is the firmware update page, which reads and downloads from TP-Link's site when you ask it to. There is no cloud, account or tracking.
 - The router signs its own certificate, so the app remembers it on first use and warns you if it changes.
 - The password is encrypted with a key held by Android. If the router refuses it, the app asks you again and never retries by itself, because repeated failures lock the router.
+- Firmware is only installed if it comes from TP-Link, arrives undamaged, names your exact hardware version inside the file, and you have saved a backup first. The router then runs its own check.
 - The router allows one sign-in at a time, so the app signs out when you leave it.
 
 It works away from home too, over a VPN to your network.

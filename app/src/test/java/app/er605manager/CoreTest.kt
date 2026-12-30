@@ -95,20 +95,114 @@ class CoreTest {
         for (text in listOf("Tapo C210", "₹é 100% +/@", "")) assertEquals(text, unescapeNote(escapeNote(text)))
     }
 
+    private val mine = Hardware("ER605", "2.30")
+    private val files = "https://static.tp-link.com/upload/firmware/2026/202612/20261214/"
+
+    @Test fun hardwareNamesAreExact() {
+        assertEquals(mine, Hardware.of("ER605 v2.30"))
+        assertEquals("https://support.omadanetworks.com/en/download/firmware/er605/v2.30/", mine.page)
+        for (bad in listOf("ER605 v2.30/../../x", "../x", "", "ER605")) assertNull(bad, Hardware.of(bad))
+    }
+
     @Test fun newestFirmwareIsForThisHardwareOnly() {
         val page = """<h3>ER605(UN)_V2.30_2.4.5 Build 20260721</h3> <a>ER605(UN) _V2.30_2.4.4 Build 20260630</a>
             <p>ER605(UN)_V2.30_2.4.11&nbsp;Build 20261112</p> <p>ER605(UN)_V2.30_2.4.3_Build 20260512</p>
-            <p>ER605(UN)_V2.36_2.9.0 Build 20270101</p><a href="ER605(UN)_V2_3.0.0 Build 20270101.zip">"""
-        val newest = Firmware.newest(page, "ER605 v2.30")
-        assertEquals(Firmware("2.4.11", 20261112), newest)
+            <p>ER605(UN)_V2.36_2.9.0 Build 20270101</p> <p>ER706W(UN)_V2.30_9.0.0 Build 20270101</p>
+            <a href="${files}ER605(UN)_V2_2.4.11 Build 20261112.zip">x</a><a href="${files}ER605(UN)_V2_2.4.11 Build 20261112.zip">y</a>
+            <a href="${files}ER605(UN)  _v2.0_2.4.5 Build 20260721.zip">z</a>"""
+        val newest = FirmwareSource.newest(page, mine)!!
+        assertEquals(Firmware("2.4.11", 20261112), newest.firmware)
+        assertEquals("UN", newest.region)
+        assertEquals("${files}ER605(UN)_V2_2.4.11%20Build%2020261112.zip", newest.url)
         val installed = Firmware.installed("2.4.5 Build 20260721 Rel.81048")!!
-        assertTrue(newest!! > installed)
+        assertTrue(newest.firmware > installed)
         assertTrue(Firmware("2.4.5", 20260722) > installed)
-        assertNull(Firmware.newest(page, "ER605 v2.3"))
-        assertNull(Firmware.newest("<html></html>", "ER605 v2.30"))
-        assertNull(Firmware.newest(page, "../x"))
-        assertEquals("https://support.omadanetworks.com/en/download/firmware/er605/v2.30/", Firmware.page("ER605 v2.30"))
-        assertNull(Firmware.page("ER605 v2.30/../../x"))
+        assertNull(FirmwareSource.newest(page, Hardware("ER605", "2.3")))
+        assertNull(FirmwareSource.newest("<html></html>", mine))
+    }
+
+    @Test fun onlyAnExactDownloadIsOffered() {
+        fun url(vararg links: String, title: String = "ER605(UN)_V2.30_2.4.11 Build 20261112") =
+            FirmwareSource.newest(title + links.joinToString("") { "<a href=\"$it\">" }, mine)!!.url
+        val right = "ER605(UN)_V2_2.4.11%20Build%2020261112.zip"
+        assertEquals(files + right, url(files + right))
+        assertEquals(files + right.replace("V2_", "V2.30_"), url(files + right.replace("V2_", "V2.30_")))
+        for (wrong in listOf(
+            "ER605(IN)_V2_2.4.11%20Build%2020261112.zip", "ER605(UN)_V1_2.4.11%20Build%2020261112.zip",
+            "ER605(UN)_V2.36_2.4.11%20Build%2020261112.zip", "ER605(UN)_V2_2.4.10%20Build%2020261112.zip",
+            "ER605(UN)_V2_2.4.11%20Build%2020261111.zip", "ER605W(UN)_V2_2.4.11%20Build%2020261112.zip",
+            "ER605(UN)_V20_2.4.11%20Build%2020261112.zip",
+        )) assertNull(wrong, url(files + wrong))
+        assertNull(url("https://static.tp-link.com.example.com/$right"))
+        assertNull(url("http://static.tp-link.com/$right"))
+        // Two different files, or two regions, leave it unclear which is right.
+        assertNull(url(files + right, "https://static.tp-link.com/other/$right"))
+        assertNull(url(files + right, title = "ER605(UN)_V2.30_2.4.11 Build 20261112 ER605(IN)_V2.30_2.4.11 Build 20261112"))
+    }
+
+    private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray = java.io.ByteArrayOutputStream().also { out ->
+        java.util.zip.ZipOutputStream(out).use { z ->
+            for ((name, data) in entries) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(data)
+                z.closeEntry()
+            }
+        }
+    }.toByteArray()
+
+    private fun firmware(list: String) = ByteArray(FirmwareSource.MIN_SIZE + 1000).also { list.toByteArray().copyInto(it, 4_000_000) }
+
+    private fun refused(zip: ByteArray): String {
+        try {
+            FirmwareSource.unpack(zip, mine)
+        } catch (e: FirmwareProblem) {
+            return e.message!!
+        }
+        throw AssertionError("The file was accepted")
+    }
+
+    @Test fun firmwareMustNameThisHardware() {
+        val good = firmware("SupportList:\n{product_name:ER605,product_ver:2.20.0,special_id:1}\n{product_name:ER605,product_ver:2.30.0,special_id:1}")
+        assertArrayEquals(good, FirmwareSource.unpack(zip("How to upgrade.pdf" to ByteArray(9), "a/ER605.bin" to good), mine))
+        val json = firmware("""{"product_name": "ER605", "product_ver": "2.30"}""")
+        assertArrayEquals(json, FirmwareSource.unpack(zip("x.BIN" to json), mine))
+
+        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605,product_ver:1.0.0}"))).contains("different hardware"))
+        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605W,product_ver:2.30.0}"))).contains("different hardware"))
+        // The name and version have to belong to the same entry.
+        assertTrue(refused(zip("x.bin" to firmware("{product_name:ER605,product_ver:1.0.0}{product_name:ER707,product_ver:2.30.0}"))).contains("different"))
+        assertTrue(refused(zip("x.bin" to firmware("ER605 v2.30"))).contains("couldn't confirm"))
+        assertTrue(refused(zip("x.bin" to good, "y.bin" to good)).contains("more than one"))
+        assertTrue(refused(zip("x.bin" to ByteArray(100))).contains("size"))
+        assertTrue(refused(zip("readme.txt" to ByteArray(100))).contains("no firmware"))
+        assertTrue(refused(ByteArray(5000)).contains("no firmware"))
+    }
+
+    @Test fun damagedDownloadsAreRefused() {
+        val good = firmware("{product_name:ER605,product_ver:2.30.0}")
+        for (i in 0 until 3_000_000) good[i] = (i * 31 + i / 7).toByte()
+        val whole = zip("x.bin" to good)
+        assertTrue(refused(whole.copyOf(whole.size / 2)).contains("damaged"))
+        val flipped = whole.clone().also { it[whole.size / 3] = (it[whole.size / 3] + 1).toByte() }
+        assertTrue(refused(flipped).contains("damaged"))
+    }
+
+    @Test fun blockedDevicesAreMarkedAndNamed() {
+        val blocking = Parse.blocking(json("""{"enable":"on","filter_mode":"black","interfaces":["ALL"],"host_mac":"aa-bb-cc-00-00-09"}"""),
+            json("""[{"name":"TV","mac":"02-00-00-00-00-01"},{"name":"Old","mac":"02-00-00-00-00-02"}]"""))!!
+        assertTrue(blocking.on && !blocking.allowList)
+        assertEquals("AA-BB-CC-00-00-09", blocking.self)
+        val list = Parse.withBlocks(listOf(Device("Living TV", "192.168.0.4", "02-00-00-00-00-01", null, "1 h", null)), blocking)
+        assertEquals(listOf("Living TV", "Old"), list.map { it.name })
+        assertEquals(listOf(0, 1), list.map { it.listed?.index })
+        assertEquals("Living_TV", blockName("Living TV!", emptyList()))
+        assertEquals("TV_3", blockName("TV", listOf("TV", "TV_2")))
+        assertEquals("Device", blockName("₹₹", emptyList()))
+    }
+
+    @Test fun backupPasswordsFollowTheRouter() {
+        for (ok in listOf("", "long-enough1", "with space!!")) assertNull(ok, Check.backupPassword(ok))
+        for (bad in listOf("short-1", "nosymbols123", "back`tick-123", "x-".repeat(33))) assertNotNull(bad, Check.backupPassword(bad))
     }
 
     @Test fun checksCatchBadInput() {

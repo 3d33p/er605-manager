@@ -33,14 +33,16 @@ class EndToEndTest {
         shot("sign-in")
         type("Router address", "10.0.2.2:8443")
         type("Password", "wrong")
-        ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo().performClick()
+        ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         wait("Trust this router?")
         shot("trust")
         ui.onNodeWithText("Trust").performClick()
         wait("Wrong username or password")
         type("Router address", "10.0.2.2:8443")
         type("Password", "test-password")
-        ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo().performClick()
+        ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         wait("Internet is on")
         shot("home")
         // Rotating must keep the session, because the router refuses a second one.
@@ -55,17 +57,34 @@ class EndToEndTest {
         ui.onNodeWithText("Pixel-9").performClick()
         type("Name", "My phone")
         type("Reserved address", "192.168.0.300")
-        ui.onNodeWithText("Save").assertIsNotEnabled()
+        ui.onNodeWithText("Reserve").assertIsNotEnabled()
         type("Reserved address", "192.168.0.20")
         shot("reserve")
-        ui.onNodeWithText("Save").performScrollTo().performClick()
+        ui.onNodeWithText("Reserve").performScrollTo().performClick()
         wait("My phone")
         wait("Reserved 192.168.0.20")
         ui.onNodeWithText("My phone").performScrollTo().performClick()
-        ui.onNodeWithText("Remove").performScrollTo().performClick()
+        ui.onNodeWithText("Unreserve").performScrollTo().performClick()
         wait("Pixel-9")
 
-        tab("Ports")
+        ui.onNodeWithText("Living-room-TV").performScrollTo().performClick()
+        ui.onNodeWithText("Block").performScrollTo().performClick()
+        wait("Block Living-room-TV?")
+        shot("block")
+        ui.onNode(hasText("Block") and hasAnyAncestor(isDialog()) and hasAnySibling(hasText("Cancel"))).performClick()
+        wait("Living-room-TV is blocked")
+        shot("blocked")
+        ui.onNodeWithText("Living-room-TV").performScrollTo().performClick()
+        ui.onNodeWithText("Unblock").performScrollTo().performClick()
+        wait("can connect again")
+        // The first device in the pretend router stands in for this phone.
+        ui.onNodeWithText("Access point").performScrollTo().performClick()
+        wait("This is the phone you're using")
+        androidx.test.espresso.Espresso.pressBack()
+
+        tab("More")
+        shot("more")
+        ui.onNodeWithText("Port forwarding").performClick()
         wait("Game_server")
         shot("rules")
         ui.onNodeWithContentDescription("Add rule").performClick()
@@ -105,39 +124,92 @@ class EndToEndTest {
         wait("Internet is on")
         Thread.sleep(6000)
         ui.onNodeWithText("Retry").assertDoesNotExist()
-        ui.onNodeWithContentDescription("Settings").performClick()
-        shot("settings")
-        ui.onNodeWithText("Dark").performClick()
-        shot("settings-dark")
-        androidx.test.espresso.Espresso.pressBack()
-        shot("home-dark")
-        ui.onNode(hasScrollAction()).performScrollToNode(hasText("Restart router"))
-        shot("home-dark-bottom")
+        tab("More")
+        ui.onNodeWithText("Dark").performScrollTo().performClick()
+        shot("more-dark")
+
         val model = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
-        model.readPage = { throw java.io.IOException("offline") }
-        fun check() {
-            ui.onNode(hasScrollAction()).performScrollToNode(hasText("Check for firmware update"))
-            // A tap could land on a message bar that's covering the button.
-            ui.onNodeWithText("Check for firmware update").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        model.askWhereToSave = false
+        model.installTime = 1_000
+        val title = "ER605(UN)_V2.30_2.4.11 Build 20261112"
+        val link = "https://static.tp-link.com/x/ER605(UN)_V2_2.4.11 Build 20261112.zip"
+        var page = ""
+        var file = ByteArray(0)
+        model.fetch = { url, progress ->
+            progress(0.5f)
+            if (page.isEmpty()) throw java.io.IOException("offline")
+            if (url.endsWith(".zip")) file else page.toByteArray()
         }
-        check()
+        // A tap could land on a message bar that's covering the button.
+        fun press(label: String) = ui.onNode(hasText(label) and hasClickAction()).performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.onNodeWithText("Firmware update").performScrollTo().performClick()
+        press("Check for firmware update")
         wait("Couldn't find the newest version")
-        shot("update-failed")
-        model.readPage = { "ER605(UN)_V2.30_2.4.5 Build 20260721" }
-        check()
+        page = "ER605(UN)_V2.30_2.4.5 Build 20260721"
+        press("Check for firmware update")
         wait("You have the newest firmware")
-        model.readPage = { "ER605(UN)_V2.30_2.4.11 Build 20261112" }
-        check()
-        wait("Firmware 2.4.11 is available")
-        ui.onNode(hasScrollAction()).performScrollToNode(hasText("Restart router"))
-        shot("update")
-        for (name in listOf("Devices", "Ports", "Network", "VPN")) {
+        page = title
+        press("Check for firmware update")
+        wait("couldn't match a download")
+        page = "$title <a href='$link'>"
+        press("Check for firmware update")
+        wait("Nothing is installed yet")
+        shot("update-found")
+        file = zip("GOOD {product_name:ER605,product_ver:1.0.0}")
+        press("Download and check")
+        wait("different hardware")
+        shot("update-refused")
+        file = zip("BAD {product_name:ER605,product_ver:2.30.0}")
+        press("Try again")
+        wait("Made for ER605 v2.30")
+        ui.onNodeWithText("Install").performScrollTo().assertIsNotEnabled()
+        shot("update-checked")
+        press("Back up first")
+        type("Password (optional)", "too short")
+        ui.onNodeWithText("Back up").assertIsNotEnabled()
+        type("Password (optional)", "a-good-password")
+        shot("backup")
+        press("Back up")
+        ui.waitUntil(20_000) { model.state.value.backup != null }
+        var saved = 0
+        ui.runOnUiThread { model.saveBackup { saved = it.size } }
+        ui.waitUntil(20_000) { model.state.value.backedUp }
+        check(saved == 4096)
+
+        // The router refuses this one, and nothing changes.
+        ui.onNodeWithContentDescription("Back").performClick()
+        fun install() {
+            ui.onNodeWithText("Firmware update").performScrollTo().performClick()
+            press("Install")
+            wait("Install 2.4.11?")
+            shot("install")
+            ui.onNode(hasText("Install") and hasAnySibling(hasText("Cancel"))).performClick()
+        }
+        install()
+        wait("The router refused this firmware file")
+        file = zip("GOOD {product_name:ER605,product_ver:2.30.0}")
+        press("Try again")
+        wait("Made for ER605 v2.30")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.waitForIdle()
+        install()
+        wait("Installing the update")
+        shot("installing")
+        wait("The router now runs 2.4.11")
+        wait("Firmware update")
+        shot("installed")
+
+        for (name in listOf("Home", "Devices", "Network", "VPN")) {
             tab(name)
             shot("dark-$name")
         }
-        tab("Devices")
-        wait("Work-laptop")
-        ui.onNodeWithText("Work-laptop").performClick()
-        shot("dark-sheet")
     }
+
+    private fun zip(text: String) = java.io.ByteArrayOutputStream().also { out ->
+        java.util.zip.ZipOutputStream(out).use {
+            it.putNextEntry(java.util.zip.ZipEntry("ER605.bin"))
+            it.write(text.toByteArray().copyOf(5_200_000))
+        }
+    }.toByteArray()
 }

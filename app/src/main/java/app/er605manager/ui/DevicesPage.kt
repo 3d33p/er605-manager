@@ -53,7 +53,9 @@ fun DevicesPage(state: UiState, model: MainViewModel) {
         (lan.isEmpty() || it.lan?.id == lan) &&
             (query.isBlank() || listOf(it.name, it.ip, it.mac, it.mac.replace('-', ':')).any { v -> v.contains(query.trim(), true) })
     }
-    val (leased, absent) = shown.partition { it.leaseLeft != null }
+    val (leased, away) = shown.partition { it.leaseLeft != null }
+    val (absent, blocked) = away.partition { it.reservation != null }
+    val filtering = state.blocking?.on == true
     PageList(state, model) {
         if (devices == null) {
             item { Loading() }
@@ -68,21 +70,22 @@ fun DevicesPage(state: UiState, model: MainViewModel) {
         if (shown.isEmpty()) item {
             Empty(R.drawable.ic_devices, "No devices found", if (devices.isEmpty()) "Devices appear once the router gives them an address." else "Try another name or network.")
         }
-        group("Active leases (${leased.size})", leased) { editing = it }
-        group("Reserved, no active lease (${absent.size})", absent) { editing = it }
+        group("Active leases (${leased.size})", leased, filtering) { editing = it }
+        group("Reserved, no active lease (${absent.size})", absent, filtering) { editing = it }
+        group("On the block list (${blocked.size})", blocked, filtering) { editing = it }
     }
     editing?.let { ReserveSheet(it, state, model) { editing = null } }
 }
 
-private fun LazyListScope.group(title: String, devices: List<Device>, onClick: (Device) -> Unit) {
+private fun LazyListScope.group(title: String, devices: List<Device>, filtering: Boolean, onClick: (Device) -> Unit) {
     if (devices.isEmpty()) return
     item { GroupTitle(title) }
     itemsIndexed(devices, key = { _, d -> "$title${d.mac}${d.ip}" }) { i, d ->
         ListRow(
-            d.name, listOfNotNull(d.ip, d.lan?.label).joinToString("  ·  "), groupShape(i, devices.size),
-            if (d.reservation != null) R.drawable.ic_pin else R.drawable.ic_devices,
+            d.name, listOfNotNull(d.ip.ifEmpty { d.mac.replace('-', ':') }, d.lan?.label).joinToString("  ·  "), groupShape(i, devices.size),
+            if (d.listed != null && filtering) R.drawable.ic_block else if (d.reservation != null) R.drawable.ic_pin else R.drawable.ic_devices,
             Modifier.padding(bottom = 2.dp), highlighted = d.reservation != null, onClick = { onClick(d) },
-        ) { if (d.reservation != null) Pill("Reserved", true) }
+        ) { if (d.listed != null && filtering) Pill("Blocked", false) else if (d.reservation != null) Pill("Reserved", true) }
     }
 }
 
@@ -100,15 +103,52 @@ private fun ReserveSheet(device: Device, state: UiState, model: MainViewModel, o
     }
     EditSheet(
         device.name,
-        if (old == null) "Reserve an address so this device always gets the same one." else "This device always gets the address below.",
-        state.saving, canSave = error == null && state.canEdit,
+        if (lan == null) null else if (old == null) "Reserve an address so this device always gets the same one." else "This device always gets the address below.".takeIf { lan != null },
+        state.saving, canSave = error == null && state.canEdit, saveLabel = if (lan == null) null else if (old == null) "Reserve" else "Save",
         onSave = { model.reserve(old, device.mac, ip, name, lan!!.id, onClose) }, onClose = onClose,
-        deleteLabel = if (old != null) "Remove" else null, onDelete = { old?.let { model.unreserve(it, onClose) } },
+        deleteLabel = if (old != null) "Unreserve" else null, onDelete = { old?.let { model.unreserve(it, onClose) } },
     ) {
         Detail("MAC address", device.mac.replace('-', ':'))
+        BlockControl(device, state, model, onClose)
+        if (lan == null) return@EditSheet
         Detail("Network", lan?.label.orEmpty())
         Detail("Lease ends in", device.leaseLeft.orEmpty())
         Field("Name", name, { if (it.length <= 50) name = it })
         Field("Reserved address", ip, { ip = it }, keyboard = KeyboardType.Decimal, error = error, hint = "The device switches over when it reconnects")
+    }
+}
+
+@Composable
+private fun BlockControl(device: Device, state: UiState, model: MainViewModel, onClose: () -> Unit) {
+    val blocking = state.blocking ?: return
+    var ask by remember { mutableStateOf(false) }
+    val entry = device.listed
+    val note = when {
+        blocking.on && blocking.allowList -> "The router only lets in devices on an allow list, so the app can't block one here."
+        device.mac == blocking.self -> "This is the phone you're using, so it can't be blocked from here."
+        else -> null
+    }
+    if (note != null) return Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (entry != null && blocking.on) FilledTonalButton(
+        { model.unblock(entry, device.name, onClose) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = state.canEdit && !state.saving,
+    ) { Text("Unblock") }
+    else OutlinedButton(
+        { ask = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = state.canEdit && !state.saving,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+    ) {
+        AppIcon(R.drawable.ic_block)
+        Spacer(Modifier.width(8.dp))
+        Text("Block")
+    }
+    val others = blocking.list.count { it.mac != device.mac }
+    if (ask) Confirm(
+        "Block ${device.name}?",
+        (if (blocking.scope == "WAN") "It loses internet access until you unblock it." else "It can't use the router or the internet until you unblock it.") +
+            (if (!blocking.on && others > 0) " Blocking is off right now, so this also blocks the $others other device${if (others == 1) "" else "s"} already on the router's list." else "") +
+            " A phone that uses a private or random MAC address can get around this.",
+        "Block", danger = true,
+    ) {
+        ask = false
+        if (it) model.block(device, onClose)
     }
 }

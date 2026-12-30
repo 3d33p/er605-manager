@@ -43,8 +43,7 @@ import app.er605manager.R
 import app.er605manager.core.*
 
 @Composable
-fun HomePage(state: UiState, model: MainViewModel) {
-    var askReboot by remember { mutableStateOf(false) }
+fun HomePage(state: UiState, model: MainViewModel, onUpdate: () -> Unit) {
     val home = state.home
     PageList(state, model) {
         if (home == null) {
@@ -82,20 +81,11 @@ fun HomePage(state: UiState, model: MainViewModel) {
                 Detail("Model", state.about?.hardware.orEmpty())
                 Detail("Firmware", state.about?.firmware.orEmpty())
                 Detail("Uptime", duration(home.uptime))
-                state.about?.let { UpdatePanel(it, state.update, model::checkForUpdate) }
-                FilledTonalButton({ askReboot = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = state.phase == Phase.Ready) {
-                    AppIcon(R.drawable.ic_restart)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Restart router")
+                (state.update as? UpdateCheck.Available)?.let {
+                    FilledTonalButton(onUpdate, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Update to ${it.release.firmware.version}") }
                 }
             }
         }
-    }
-    if (askReboot) Confirm(
-        "Restart the router?", "Everyone loses internet and network access for about two minutes.", "Restart", danger = true,
-    ) {
-        askReboot = false
-        if (it) model.reboot()
     }
 }
 
@@ -195,36 +185,5 @@ private fun Socket(port: EthernetPort, modifier: Modifier) {
             Text(port.number, style = MaterialTheme.typography.titleMedium)
             Text(speed, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
-    }
-}
-
-@Composable
-private fun UpdatePanel(about: About, update: UpdateCheck?, onCheck: () -> Unit) {
-    val browser = androidx.compose.ui.platform.LocalUriHandler.current
-    val page = Firmware.page(about.hardware) ?: return
-    val colors = MaterialTheme.colorScheme
-    if (update is UpdateCheck.Available) {
-        Surface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp), colors.primaryContainer) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Firmware ${update.firmware.version} is available", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Download it, unzip it, then upload the .bin file on the router's web page under System Tools, Firmware. " +
-                        "Back up the router first, and don't turn it off while it updates.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Button({ browser.openUri(page) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Release notes and download") }
-            }
-        }
-        return
-    }
-    val message = when (update) {
-        UpdateCheck.UpToDate -> "You have the newest firmware."
-        UpdateCheck.Failed -> "Couldn't find the newest version. Check your internet connection, or look on TP-Link's page."
-        else -> null
-    }
-    if (message != null) Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-    if (update == UpdateCheck.Failed) TextButton({ browser.openUri(page) }) { Text("Open TP-Link's page") }
-    OutlinedButton(onCheck, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = update != UpdateCheck.Checking) {
-        Text(if (update == UpdateCheck.Checking) "Checking" else "Check for firmware update")
     }
 }

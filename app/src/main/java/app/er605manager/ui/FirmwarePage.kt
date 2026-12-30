@@ -1,0 +1,129 @@
+package app.er605manager.ui
+
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.er605manager.*
+import app.er605manager.R
+import app.er605manager.core.*
+
+@Composable
+fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
+    var askInstall by remember { mutableStateOf(false) }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
+    val about = state.about ?: return
+    val hardware = Hardware.of(about.hardware)
+    val update = state.update
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Section("Installed") {
+            Detail("Hardware", about.hardware)
+            Detail("Firmware", about.firmware)
+            if (hardware == null) {
+                Note("The app doesn't recognise this hardware version, so it can't look for updates.")
+                return@Section
+            }
+            when (update) {
+                UpdateCheck.UpToDate -> Note("You have the newest firmware.")
+                UpdateCheck.Failed -> Note("Couldn't find the newest version. Check your internet connection, or look on TP-Link's page.")
+                else -> Unit
+            }
+            OutlinedButton(
+                model::checkForUpdate, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                enabled = update != UpdateCheck.Checking && state.download !is Download.Running,
+            ) { Text(if (update == UpdateCheck.Checking) "Checking" else "Check for firmware update") }
+            TextButton({ browser.openUri(hardware.page) }, Modifier.fillMaxWidth()) { Text("Open TP-Link's page") }
+        }
+        if (update is UpdateCheck.Available) Section(
+            "Firmware ${update.release.firmware.version}",
+            note = "Build ${update.release.firmware.build}" + if (update.release.region.isEmpty()) "" else "  ·  Region ${update.release.region}",
+        ) {
+            when (val download = state.download) {
+                null, is Download.Failed -> {
+                    if (download is Download.Failed) Text(download.reason, color = MaterialTheme.colorScheme.error)
+                    if (update.release.url == null) Note(
+                        "The app couldn't match a download to your exact hardware, so it won't fetch one. Use TP-Link's page instead.",
+                    ) else {
+                        Note("The app downloads this from TP-Link and checks that it's for ${about.hardware}. Nothing is installed yet.")
+                        Button(model::downloadUpdate, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                            Text(if (download == null) "Download and check" else "Try again")
+                        }
+                    }
+                }
+                is Download.Running -> {
+                    Text("Downloading", style = MaterialTheme.typography.bodyLarge)
+                    LinearProgressIndicator({ download.progress }, Modifier.fillMaxWidth())
+                }
+                is Download.Checked -> {
+                    Passed("Downloaded from TP-Link's site")
+                    Passed("Arrived complete and undamaged")
+                    Passed("Made for ${about.hardware}")
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    if (state.backedUp) Passed("Settings backed up") else {
+                        Note("Save a backup before you install, in case something goes wrong.")
+                        FilledTonalButton(onBackup, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Back up first") }
+                    }
+                    Button(
+                        { askInstall = true }, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled = state.canEdit && state.backedUp && !state.saving,
+                    ) { Text("Install") }
+                }
+            }
+        }
+    }
+    val ready = state.download as? Download.Checked
+    if (askInstall && ready != null) Confirm(
+        "Install ${ready.release.firmware.version}?",
+        "The internet goes down for about four minutes. Your settings are kept. Don't unplug the router while it updates, because that can break it. " +
+            "Do this at home on Wi-Fi, not over the VPN.",
+        "Install", danger = true,
+    ) {
+        askInstall = false
+        if (it) model.installUpdate()
+    }
+}
+
+@Composable
+private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun Passed(text: String) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    AppIcon(R.drawable.ic_check, tint = MaterialTheme.colorScheme.primary)
+    Text(text, style = MaterialTheme.typography.bodyLarge)
+}

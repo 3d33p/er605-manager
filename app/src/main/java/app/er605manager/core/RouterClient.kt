@@ -1,6 +1,7 @@
 package app.er605manager.core
 
 import java.io.IOException
+import java.io.OutputStream
 import java.math.BigInteger
 import java.net.URL
 import java.net.URLEncoder
@@ -36,6 +37,7 @@ sealed class RouterException(message: String) : IOException(message) {
     class Rejected(val code: String) : RouterException(
         when (code) {
             "15101" -> "The router didn't accept those values (code $code)."
+            "53101" -> "The router refused this firmware file and kept its current firmware (code $code)."
             "15105", "15111", "15123" -> "That address or device already has a reservation (code $code)."
             else -> "The router refused the request (code $code)."
         },
@@ -130,6 +132,9 @@ class RouterClient(private val host: String, private val pin: String?) {
     /** Sends a request built by [Grid]. */
     suspend fun send(grid: Grid, body: JsonObject) = locked { send(grid.path, grid.form, body).result() }
 
+    /** Saves a page's settings form. */
+    suspend fun saveForm(path: String, form: String, values: JsonObject) = locked { send(path, form, request("set", values)).result() }
+
     suspend fun reboot() = locked { send("admin/firmware", "config", request("reboot")).result() }
 
     /** The open session, to pick up again if Android closes the app before it can sign out. */
@@ -151,7 +156,23 @@ class RouterClient(private val host: String, private val pin: String?) {
         else -> throw RouterException.Rejected(code.ifEmpty { "none" })
     }
 
+    private class Answer(val status: Int, val body: ByteArray) {
+        val json get() = runCatching { Json.parseToJsonElement(body.decodeToString()) as? JsonObject }.getOrNull()
+    }
+
     private fun post(path: String, form: String, body: String): JsonObject {
+        val bytes = body.toByteArray()
+        return exchange(path, form, "application/x-www-form-urlencoded; charset=UTF-8", bytes.size, 20_000) { it.write(bytes) }.toJson()
+    }
+
+    private fun Answer.toJson(): JsonObject = json ?: throw when {
+        token.isNotEmpty() && status in listOf(302, 401, 403) -> RouterException.SignedOut()
+        else -> RouterException.Unexpected("HTTP $status")
+    }
+
+    private fun exchange(
+        path: String, form: String, type: String, length: Int, readTimeout: Int, write: (OutputStream) -> Unit,
+    ): Answer {
         val c = URL("https://$host/cgi-bin/luci/;stok=$token/$path?form=$form").openConnection() as HttpsURLConnection
         try {
             c.sslSocketFactory = sockets
@@ -160,31 +181,94 @@ class RouterClient(private val host: String, private val pin: String?) {
             c.requestMethod = "POST"
             c.instanceFollowRedirects = false
             c.connectTimeout = 6_000
-            c.readTimeout = 20_000
+            c.readTimeout = readTimeout
             c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            c.setFixedLengthStreamingMode(length)
+            c.setRequestProperty("Content-Type", type)
             c.setRequestProperty("X-Requested-With", "XMLHttpRequest")
             c.setRequestProperty("Referer", "https://$host/webpages/login.html")
             cookie?.let { c.setRequestProperty("Cookie", it) }
-            val status: Int
-            val text: String
             try {
-                c.outputStream.use { it.write(body.toByteArray()) }
-                status = c.responseCode
+                c.outputStream.use(write)
+                val status = c.responseCode
                 c.getHeaderField("Set-Cookie")?.let { cookie = it.substringBefore(';') }
-                text = (if (status < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+                return Answer(status, (if (status < 400) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0))
             } catch (e: IOException) {
                 val unknown = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<PinMismatch>().firstOrNull()
                 throw if (unknown != null) RouterException.UnknownCertificate(unknown.seen)
                 else RouterException.Unreachable(host)
             }
-            val json = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-            if (json != null) return json
-            if (token.isNotEmpty() && status in listOf(302, 401, 403)) throw RouterException.SignedOut()
-            throw RouterException.Unexpected("HTTP $status")
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Posts a form with fields in the same order as the router's page, optionally with one file among them. */
+    private fun submit(
+        path: String, form: String, readTimeout: Int, fields: List<Pair<String, String>>,
+        file: ByteArray? = null, fileField: String = "", fileAfter: Int = 0, onProgress: (Float) -> Unit = {},
+    ): Answer {
+        val line = "----er605manager" + java.util.UUID.randomUUID().toString().replace("-", "")
+        fun text(some: List<Pair<String, String>>) = some.joinToString("") { (k, v) ->
+            "--$line\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n"
+        }
+        val start = (text(fields.take(fileAfter)) + if (file == null) "" else
+            "--$line\r\nContent-Disposition: form-data; name=\"$fileField\"; filename=\"firmware.bin\"\r\n" +
+                "Content-Type: application/octet-stream\r\n\r\n").toByteArray()
+        val end = ((if (file == null) "" else "\r\n") + text(fields.drop(fileAfter)) + "--$line--\r\n").toByteArray()
+        val length = start.size + (file?.size ?: 0) + end.size
+        return exchange(path, form, "multipart/form-data; boundary=$line", length, readTimeout) { out ->
+            out.write(start)
+            if (file != null) {
+                var at = 0
+                while (at < file.size) {
+                    val n = minOf(1 shl 15, file.size - at)
+                    out.write(file, at, n)
+                    at += n
+                    onProgress(at.toFloat() / file.size)
+                }
+            }
+            out.write(end)
+        }
+    }
+
+    /** The router's settings as a file. With a [password], the router encrypts it. */
+    suspend fun backup(password: String): ByteArray = locked {
+        val secret = if (password.isEmpty()) "0" else {
+            val key = send("login", "login", request("get")).result().asObject().texts("password")
+            if (key.size < 2) throw RouterException.Unexpected("backup key")
+            encrypt(password, key[0], key[1])
+        }
+        val answer = submit("admin/firmware", "config", 60_000, listOf("operation" to "backup", "pwd" to secret))
+        answer.json?.let {
+            it.result()
+            throw RouterException.Unexpected("no backup file")
+        }
+        // An error page instead of a file must never pass for a backup.
+        if (answer.status != 200 || answer.body.size < 256 || answer.body[0] == '<'.code.toByte()) answer.toJson()
+        answer.body
+    }
+
+    /**
+     * Uploads firmware the way the router's Firmware Upgrade page does, keeping all settings.
+     * Returns once the router has accepted the file and started installing it.
+     */
+    suspend fun install(firmware: ByteArray, about: About, onProgress: (Float) -> Unit) = locked {
+        var sent = false
+        try {
+            submit(
+                "admin/firmware", "config", 240_000,
+                listOf("firmware_version" to about.firmware, "hardware_version" to about.hardware, "keep" to "on", "operation" to "firmware"),
+                firmware, "image", fileAfter = 3,
+            ) {
+                sent = it >= 1f
+                onProgress(it)
+            }.toJson().result()
+        } catch (e: RouterException.Unreachable) {
+            // With the whole file sent, a dropped connection can mean that the router is already installing.
+            if (!sent) throw e
+        }
+        Unit
     }
 
     companion object {

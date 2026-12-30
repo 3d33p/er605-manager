@@ -46,33 +46,61 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 private fun Page.label() = when (this) {
-    Page.Home -> "Home"; Page.Devices -> "Devices"; Page.Ports -> "Ports"; Page.Network -> "Network"; Page.Vpn -> "VPN"
+    Page.Home -> "Home"; Page.Devices -> "Devices"; Page.Network -> "Network"; Page.Vpn -> "VPN"
+    Page.More -> "More"; Page.Ports -> "Port forwarding"; Page.Firmware -> "Firmware update"; Page.Backup -> "Backup"
 }
 
 private fun Page.title() = when (this) {
-    Page.Ports -> "Port forwarding"; Page.Vpn -> "VPN and DDNS"; else -> label()
+    Page.Vpn -> "VPN and DDNS"; else -> label()
 }
 
 private fun Page.icon(selected: Boolean) = when (this) {
     Page.Home -> if (selected) R.drawable.ic_home_fill else R.drawable.ic_home
     Page.Devices -> if (selected) R.drawable.ic_devices_fill else R.drawable.ic_devices
-    Page.Ports -> if (selected) R.drawable.ic_ports_fill else R.drawable.ic_ports
     Page.Network -> if (selected) R.drawable.ic_network_fill else R.drawable.ic_network
     Page.Vpn -> if (selected) R.drawable.ic_vpn_fill else R.drawable.ic_vpn
+    else -> if (selected) R.drawable.ic_more_fill else R.drawable.ic_more
 }
 
 @Composable
 fun ManagerApp(model: MainViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
+    // Kept here so that a restart or update returns to the page it began on.
+    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    if (state.phase == Phase.SignIn) page = Page.Home
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         when (state.phase) {
             Phase.SignIn -> SignInScreen(state, model)
             Phase.Connecting -> Waiting("Connecting to ${model.saved.host}")
             Phase.Restarting -> Waiting("Restarting the router", "This takes about two minutes. The internet and this app come back by themselves.")
-            Phase.Ready, Phase.Lost -> Main(state, model)
+            Phase.Updating -> Updating(state.upload)
+            Phase.Ready, Phase.Lost -> Main(state, model, page) { page = it }
         }
     }
     state.trust?.let { TrustDialog(it, model::answerTrust) }
+}
+
+@Composable
+private fun Updating(upload: Float?) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    Column(
+        Modifier.fillMaxSize().padding(40.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+    ) {
+        if (upload != null && upload < 1f) CircularProgressIndicator({ upload }, Modifier.size(72.dp), strokeWidth = 8.dp)
+        else LoadingIndicator(Modifier.size(72.dp))
+        Text(
+            if (upload == null) "Installing the update" else if (upload < 1f) "Sending the update" else "The router is checking the file",
+            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
+        )
+        Text(
+            "Don't unplug the router. It restarts by itself, and this takes about four minutes.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable
@@ -153,13 +181,12 @@ private fun ErrorCard(text: String, action: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun Main(state: UiState, model: MainViewModel) {
-    var page by rememberSaveable { mutableStateOf(Page.Home) }
+private fun Main(state: UiState, model: MainViewModel, page: Page, open: (Page) -> Unit) {
     var addRule by remember { mutableStateOf(false) }
-    var settings by rememberSaveable { mutableStateOf(false) }
-    var askSignOut by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(page) { model.show(page) }
+    androidx.activity.compose.BackHandler(page != Page.Home) { open(if (page.tab) Page.Home else Page.More) }
+    BackupSaver(state, model)
     LaunchedEffect(model) { 
         model.messages.collect {
             snackbar.currentSnackbarData?.dismiss()
@@ -170,7 +197,7 @@ private fun Main(state: UiState, model: MainViewModel) {
         topBar = {
             TopAppBar(
                 title = { Text(page.title()) },
-                actions = { IconButton({ settings = true }) { AppIcon(R.drawable.ic_settings, "Settings") } },
+                navigationIcon = { if (!page.tab) IconButton({ open(Page.More) }) { AppIcon(R.drawable.ic_back, "Back") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -181,10 +208,11 @@ private fun Main(state: UiState, model: MainViewModel) {
         },
         bottomBar = {
             ShortNavigationBar {
-                Page.entries.forEach { item ->
+                val current = if (page.tab) page else Page.More
+                Page.entries.filter { it.tab }.forEach { item ->
                     ShortNavigationBarItem(
-                        selected = page == item, onClick = { page = item },
-                        icon = { AppIcon(item.icon(page == item)) }, label = { Text(item.label()) },
+                        selected = current == item, onClick = { open(item) },
+                        icon = { AppIcon(item.icon(current == item)) }, label = { Text(item.label()) },
                     )
                 }
             }
@@ -195,37 +223,14 @@ private fun Main(state: UiState, model: MainViewModel) {
                 ErrorCard(state.error.orEmpty()) { FilledTonalButton(model::connect) { Text("Retry") } }
             }
             when (page) {
-                Page.Home -> HomePage(state, model)
+                Page.Home -> HomePage(state, model) { open(Page.Firmware) }
                 Page.Devices -> DevicesPage(state, model)
                 Page.Ports -> PortsPage(state, model, addRule) { addRule = false }
                 Page.Network -> NetworkPage(state, model)
                 Page.Vpn -> VpnPage(state, model)
-            }
-        }
-    }
-    if (settings) SettingsSheet(state, model, onSignOut = { settings = false; askSignOut = true }) { settings = false }
-    if (askSignOut) Confirm("Sign out?", "The app forgets your password. You can sign in again any time.", "Sign out") {
-        askSignOut = false
-        if (it) model.signOut()
-    }
-}
-
-@Composable
-private fun SettingsSheet(state: UiState, model: MainViewModel, onSignOut: () -> Unit, onClose: () -> Unit) {
-    ModalBottomSheet(onClose) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Settings", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Text("Theme", style = MaterialTheme.typography.titleSmall)
-            Choices(
-                listOf(Theme.System.name to "Same as phone", Theme.Light.name to "Light", Theme.Dark.name to "Dark"),
-                setOf(state.theme.name),
-            ) { model.setTheme(Theme.valueOf(it.first())) }
-            Detail("Signed in to", model.saved.host)
-            Detail("App version", BuildConfig.VERSION_NAME)
-            OutlinedButton(onSignOut, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                AppIcon(R.drawable.ic_signout)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign out")
+                Page.More -> MorePage(state, model, open)
+                Page.Firmware -> FirmwarePage(state, model) { open(Page.Backup) }
+                Page.Backup -> BackupPage(state, model)
             }
         }
     }

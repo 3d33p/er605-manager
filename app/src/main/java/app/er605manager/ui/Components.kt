@@ -223,7 +223,7 @@ fun Confirm(title: String, text: String, action: String, danger: Boolean = false
 @Composable
 fun EditSheet(
     title: String, note: String?, saving: Boolean, canSave: Boolean, onSave: () -> Unit, onClose: () -> Unit,
-    deleteLabel: String? = null, onDelete: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit,
+    deleteLabel: String? = null, saveLabel: String? = "Save", onDelete: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
@@ -238,8 +238,8 @@ fun EditSheet(
                     onDelete, Modifier.heightIn(min = 56.dp), enabled = !saving,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) { Text(deleteLabel) }
-                Button(onSave, Modifier.weight(1f).heightIn(min = 56.dp), enabled = canSave && !saving) {
-                    if (saving) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) else Text("Save")
+                if (saveLabel != null) Button(onSave, Modifier.weight(1f).heightIn(min = 56.dp), enabled = canSave && !saving) {
+                    if (saving) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) else Text(saveLabel)
                 }
             }
         }

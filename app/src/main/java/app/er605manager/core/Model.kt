@@ -36,8 +36,14 @@ data class Reservation(
     val id: String, val mac: String, val ip: String, val note: String, val lan: String, val enabled: Boolean,
 ) : Entry
 
+data class Blocked(override val raw: JsonObject, override val index: Int, val name: String, val mac: String) : Entry
+
+/** The router's MAC filter. [self] is the address this phone is connected with. */
+data class Blocking(val on: Boolean, val allowList: Boolean, val scope: String, val self: String, val list: List<Blocked>)
+
 data class Device(
     val name: String, val ip: String, val mac: String, val lan: Lan?, val leaseLeft: String?, val reservation: Reservation?,
+    val listed: Blocked? = null,
 )
 
 data class Dhcp(
@@ -141,6 +147,23 @@ object Parse {
         return leased.sortedBy { ipNumber(it.ip) ?: 0 } + others.sortedBy { ipNumber(it.ip) ?: 0 }
     }
 
+    fun blocking(mode: JsonElement?, list: JsonElement?): Blocking? {
+        val o = mode as? JsonObject ?: return null
+        return Blocking(
+            o.on("enable"), o.text("filter_mode") == "white", o.texts("interfaces").firstOrNull() ?: o.text("interfaces").ifEmpty { "ALL" },
+            normalMac(o.text("host_mac")),
+            list.asObjects().mapIndexed { i, e -> Blocked(e, i, e.text("name"), normalMac(e.text("mac"))) },
+        )
+    }
+
+    /** Marks devices on the block list, and adds the ones that aren't connected or reserved. */
+    fun withBlocks(devices: List<Device>, blocking: Blocking?): List<Device> {
+        val listed = blocking?.list.orEmpty().associateBy { it.mac }
+        val known = devices.mapTo(HashSet()) { it.mac }
+        return devices.map { it.copy(listed = listed[it.mac]) } +
+            listed.values.filter { it.mac !in known }.map { Device(it.name, "", it.mac, null, null, null, it) }
+    }
+
     fun dhcp(e: JsonElement?) = e.asObjects().mapIndexed { i, o ->
         val pools = o.objects("ipRangePool")
         // Older firmware has a single range in two plain fields.
@@ -220,6 +243,15 @@ object Check {
     fun name(value: String) = when {
         value.isBlank() -> "Enter a name"
         !Regex("[A-Za-z0-9_]{1,32}").matches(value) -> "Use up to 32 letters, digits and _"
+        else -> null
+    }
+
+    /** The router's own rule for backup passwords. Empty means no password. */
+    fun backupPassword(value: String) = when {
+        value.isEmpty() -> null
+        value.length !in 10..64 -> "Use 10 to 64 characters"
+        value.any { it == '`' || it.code !in 32..126 } -> "Use plain letters, digits and symbols, without `"
+        value.all { it.isLetterOrDigit() } -> "Include at least one symbol"
         else -> null
     }
 

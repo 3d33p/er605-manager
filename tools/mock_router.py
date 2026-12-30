@@ -63,6 +63,7 @@ GRIDS = {
         {"sid": "11", "name": "Old_server", "vpn_type": "l2tp", "status": "off", "users": ["a"]},
         {"sid": "22", "name": "Home", "vpn_type": "wireguard", "status": "on", "listen_port_wireguard": "51820",
          "private_key": "not-a-real-key", "peers": [{"client_name": "Phone"}], ".type": "hidden"}],
+    "admin/mac_filter?form=black_list": [],
     "admin/customddns?form=customddns": [
         {"name": "home", "domain": "home.example.com", "interface": "WAN1", "t_label": "WAN1",
          "connState": "Online", "enable": "on", "passwd": "x"}],
@@ -89,17 +90,32 @@ def fixed():
     ports = [{"t_name": "LAN%d" % (i + 1), "t_label": g["name"], "ipaddr": g["ipaddr"], "netmask": g["netmask"],
               "t_isup": True, "online_state": "0"} for i, g in enumerate(GRIDS["admin/dhcps?form=lan"])]
     return {
-        "admin/firmware?form=upgrade": {"model": "ER605", "hardware_version": "ER605 v2.30", "firmware_version": "2.4.5 Build 20260721 Rel.1"},
+        "admin/firmware?form=upgrade": {"model": "ER605", "hardware_version": "ER605 v2.30", "firmware_version": VERSION[0]},
         "admin/interface?form=status2": {"normal": ports + [wan, {
             "t_proto": "pppoe", "online_state": "0", "t_isup": False, "macaddr": mac(201), "t_name": "WAN2", "t_label": "WAN/LAN2"}]},
         "admin/sys_status?form=all_usage": {"cpu_usage": {"core1": 7, "core2": 12}, "mem_usage": {"mem": 33},
                                             "cpu_log": {"core1": cpu(1), "core2": cpu(2)}},
+        "admin/mac_filter?form=mode": FILTER,
         "admin/switch?form=state": [{"port": str(i), "state": "connected" if i < 5 else "disconnected",
                                      "speed": {1: "1000M", 4: "100M"}.get(i, "1000M") if i < 5 else "---"} for i in range(1, 6)],
         "admin/time?form=settings": {"run": int(time.time() - BOOT)},
         "admin/dhcps?form=client": [{"macaddr": mac(n), "name": name, "ipaddr": ip, "leasetime": "%d:21:35" % n,
                                      "interface": "lan"} for n, name, ip in LEASES],
     }
+
+
+FILTER = {"enable": "off", "filter_mode": "black", "interfaces": ["ALL"], "host_mac": mac(1)}
+VERSION = ["2.4.5 Build 20260721 Rel.1"]
+
+
+def form_parts(kind, body):
+    """Splits a multipart form into (name, value) pairs, keeping the order."""
+    line = b"--" + kind.split("boundary=")[1].encode()
+    parts = []
+    for part in body.split(line)[1:-1]:
+        head, _, value = part[2:-2].partition(b"\r\n\r\n")
+        parts.append((re.search(rb'name="(\w+)"', head)[1].decode(), value))
+    return parts
 
 
 class Router(http.server.BaseHTTPRequestHandler):
@@ -118,9 +134,34 @@ class Router(http.server.BaseHTTPRequestHandler):
     def ok(self, result=None, **more):
         self.reply({"id": 1, "error_code": "0", "result": result if result != [] else {}, **more})
 
+    def do_form(self, page, token, parts):
+        """The firmware pages send plain forms, in this exact field order."""
+        names, form = [k for k, _ in parts], dict(parts)
+        print(page, names, {k: len(v) for k, v in parts}, flush=True)
+        if not token or token != Router.session or page != "admin/firmware?form=config":
+            return self.reply("Forbidden", 403)
+        if names == ["operation", "pwd"] and form["operation"] == b"backup":
+            if form["pwd"] != b"0":
+                plain = pow(int(form["pwd"], 16), D, N).to_bytes((N.bit_length() + 7) // 8, "big").rstrip(b"\0")
+                print("backup password", plain, flush=True)
+            self.send_response(200)
+            self.send_header("Content-Length", "4096")
+            self.end_headers()
+            return self.wfile.write(b"\x01backup" + bytes(4089))
+        if names == ["firmware_version", "hardware_version", "keep", "image", "operation"] and form["keep"] == b"on" \
+                and form["operation"] == b"firmware" and form["image"].startswith(b"GOOD"):
+            VERSION[0] = "2.4.11 Build 20261112 Rel.1"
+            self.ok()
+            Router.session = None
+            return
+        self.reply({"error_code": "53101"})
+
     def do_POST(self):
-        body = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        body = self.rfile.read(int(self.headers["Content-Length"]))
         token, page = re.match(r"/cgi-bin/luci/;stok=(\w*)/(.*)", self.path).groups()
+        if self.headers["Content-Type"].startswith("multipart/"):
+            return self.do_form(page, token, form_parts(self.headers["Content-Type"], body))
+        body = parse_qs(body.decode())
         msg = json.loads(body["data"][0]) if "data" in body else {}
         method, params = msg.get("method"), msg.get("params", {})
         if method != "get":
@@ -151,6 +192,9 @@ class Router(http.server.BaseHTTPRequestHandler):
                 return self.ok(GRIDS[page], others={"max_rules": 64})
             data = fixed()
             return self.ok(data[page]) if page in data else self.reply({"error_code": "1014"})
+        if page == "admin/mac_filter?form=mode" and method == "set" and set(params) == {"enable", "filter_mode", "interfaces"}:
+            FILTER.update(params, interfaces=[params["interfaces"]])
+            return self.ok()
         grid = GRIDS.get(page)
         if grid is None:
             return self.reply({"error_code": "1014"})

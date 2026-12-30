@@ -22,6 +22,7 @@ enum class Grid(
         extra = "interface",
     ),
     Forwards("admin/nat", "vs", "key", "name interface wan_ip external_port internal_port ipaddr protocol enable t_label"),
+    Blocked("admin/mac_filter", "black_list", "key", "name mac"),
     Lans(
         "admin/dhcps", "lan", "vlanid",
         "cid default name ipaddr netmask mode isolation vlanid igmp_snooping enable ipRangePool leasetime gateway " +
@@ -130,6 +131,12 @@ object Change {
             "protocol" to protocol, "enable" to if (enabled) "on" else "off",
         ) + ("interface" to (wans.singleOrNull()?.let(::JsonPrimitive) ?: JsonArray(wans.map(::JsonPrimitive)))),
     )
+}
+
+/** The router's filter only takes names made of letters, digits and _, and each one just once. */
+fun blockName(device: String, taken: Collection<String>): String {
+    val base = device.replace(Regex("[^A-Za-z0-9_]+"), "_").trim('_').take(40).ifEmpty { "Device" }
+    return generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first { it !in taken }
 }
 
 /** Comments use JavaScript's old `escape()` format, such as `Tapo%20C210` or `%u20B9`. */
