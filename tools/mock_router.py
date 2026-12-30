@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""A pretend ER605 for testing the app: python mock_router.py [port]
+
+Sign in with admin / test-password. All names and addresses are made up.
+"""
+import http.server, json, re, ssl, subprocess, sys, tempfile, threading, time
+from urllib.parse import parse_qs, quote
+
+BOOT = time.time() - 718000
+USER, PASSWORD = "admin", "test-password"
+N = P = None
+
+
+def prime(start):
+    n = start | 1
+    while not all(pow(a, n - 1, n) == 1 for a in (2, 3, 5, 7)):
+        n += 2
+    return n
+
+
+p, q = prime(2 ** 512 + 98765), prime(2 ** 511 + 43210)
+N, D = p * q, pow(65537, -1, (p - 1) * (q - 1))
+
+
+def mac(n):
+    return "02-00-00-00-00-%02X" % n
+
+
+def lan(cid, name, net, lease, first, last, dns):
+    return {"cid": cid, "name": name, "ipaddr": net + ".1", "netmask": "255.255.255.0", "vlanid": str(cid),
+            "enable": "on", "leasetime": lease, "maxleases": 1024, "pri_dns": dns, "mode": "normal",
+            "dhcp_mode": "dhcp_server", "dhcp_opts": {}, "relay_enable": "off", "default": int(cid == 1),
+            "ipRangePool": [{"start": net + "." + first, "end": net + "." + last}]}
+
+
+def reservation(i, n, ip, note, port):
+    return {"id": str(i), "mac": mac(n), "ip": ip, "note": quote(note), "bind": "1", "ip_bind": "on",
+            "dhcp_option_bind": "off", "enable": "on", "interface": port}
+
+
+GRIDS = {
+    "admin/dhcps?form=lan": [lan(1, "LAN", "192.168.0", "1440", "100", "199", "192.168.0.1"),
+                             lan(2, "IoT", "192.168.1", "120", "50", "199", "1.1.1.1")],
+    "admin/dhcps?form=reservation": [
+        reservation(1, 1, "192.168.0.2", "Access point", "LAN1"),
+        reservation(2, 2, "192.168.0.5", "Home server", "LAN1"),
+        reservation(3, 3, "192.168.1.21", "Porch camera", "LAN2"),
+        reservation(4, 9, "192.168.1.31", "Desk plug", "LAN2")],
+    "admin/nat?form=vs": [
+        {"name": "Game_server", "external_port": "25565", "internal_port": "25565", "ipaddr": "192.168.0.5",
+         "protocol": "TCP", "interface": ["WAN1", "WAN2"], "enable": "on", "wan_ip": ""},
+        {"name": "Camera", "external_port": "8000-8010", "internal_port": "8000-8010", "ipaddr": "192.168.1.21",
+         "protocol": "ALL", "interface": ["WAN1"], "enable": "off", "wan_ip": ""}],
+    "admin/wireguard?form=wireguard": [
+        {"id": "1", "name": "Home", "local_ipaddr": "10.1.0.1", "listen_port": "51820", "status": "on",
+         "private_key": "not-a-real-key", "rx": "16.4 KiB", "tx": "22.4 MiB"}],
+    "admin/wireguard?form=peers": [
+        {"id": "1", "client_name": "Phone", "localIp": "10.1.0.2", "status": "on",
+         "last_handshake": " 2 minutes, 4 seconds ago"},
+        {"id": "2", "client_name": "Laptop", "localIp": "10.1.0.3", "status": "on",
+         "last_handshake": " 3 days, 18 hours, 56 minutes, 23 seconds ago"}],
+    "admin/customddns?form=customddns": [
+        {"name": "home", "domain": "home.example.com", "interface": "WAN1", "t_label": "WAN1",
+         "connState": "Online", "enable": "on", "passwd": "x"}],
+}
+LEASES = [(1, "ap", "192.168.0.2"), (2, "server", "192.168.0.5"), (4, "Pixel-9", "192.168.0.118"),
+          (5, "Work-laptop", "192.168.0.101"), (3, "C210", "192.168.1.21"), (6, "Living-room-TV", "192.168.1.60"),
+          (7, "", "192.168.1.61")]
+
+
+def cpu(k):
+    return [abs((i * 7 + k * 5) % 9) + (50 - 4 * abs(i - 42) if abs(i - 42) < 12 else 0) for i in range(60)]
+
+
+def fixed():
+    wan = {"t_proto": "static", "online_state": "1", "t_isup": True, "ipaddr": "203.0.113.20", "t_name": "WAN1",
+           "netmask": "255.255.255.0", "gateway": "203.0.113.1", "dns1": "1.1.1.1", "dns2": "1.0.0.1",
+           "macaddr": mac(200), "t_label": "WAN1"}
+    ports = [{"t_name": "LAN%d" % (i + 1), "t_label": g["name"], "ipaddr": g["ipaddr"], "netmask": g["netmask"],
+              "t_isup": True, "online_state": "0"} for i, g in enumerate(GRIDS["admin/dhcps?form=lan"])]
+    return {
+        "admin/firmware?form=upgrade": {"model": "ER605", "hardware_version": "ER605 v2.30", "firmware_version": "2.4.5 (mock)"},
+        "admin/interface?form=status2": {"normal": ports + [wan, {
+            "t_proto": "pppoe", "online_state": "0", "t_isup": False, "macaddr": mac(201), "t_name": "WAN2", "t_label": "WAN/LAN2"}]},
+        "admin/sys_status?form=all_usage": {"cpu_usage": {"core1": 7, "core2": 12}, "mem_usage": {"mem": 33},
+                                            "cpu_log": {"core1": cpu(1), "core2": cpu(2)}},
+        "admin/time?form=settings": {"run": int(time.time() - BOOT)},
+        "admin/dhcps?form=client": [{"macaddr": mac(n), "name": name, "ipaddr": ip, "leasetime": "%d:21:35" % n,
+                                     "interface": "lan"} for n, name, ip in LEASES],
+    }
+
+
+class Router(http.server.BaseHTTPRequestHandler):
+    session = None
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value, status=200):
+        body = value.encode() if isinstance(value, str) else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def ok(self, result=None, **more):
+        self.reply({"id": 1, "error_code": "0", "result": result if result != [] else {}, **more})
+
+    def do_POST(self):
+        body = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        token, page = re.match(r"/cgi-bin/luci/;stok=(\w*)/(.*)", self.path).groups()
+        msg = json.loads(body["data"][0]) if "data" in body else {}
+        method, params = msg.get("method"), msg.get("params", {})
+        if method != "get":
+            print(page, json.dumps({k: v for k, v in msg.items() if "login" not in page}), flush=True)
+        if page == "locale?form=lang":
+            return self.ok({"uptime": int(time.time() - BOOT)})
+        if page == "login?form=login":
+            if method == "get":
+                return self.ok({"password": ["%x" % N, "10001"]})
+            if Router.session:
+                return self.reply({"error_code": "710", "result": {"logined_ip": "192.168.0.50"}})
+            plain = pow(int(params["password"], 16), D, N).to_bytes((N.bit_length() + 7) // 8, "big").rstrip(b"\0").decode()
+            secret, _, up = plain.rpartition("_")
+            if (params["username"], secret) != (USER, PASSWORD) or abs(int(up) - (time.time() - BOOT)) > 30:
+                return self.reply({"error_code": "700"})
+            Router.session = "t%d" % time.time_ns()
+            return self.ok({"stok": Router.session})
+        if not token or token != Router.session:
+            return self.reply("Forbidden", 403)
+        if page == "admin/system?form=logout":
+            Router.session = None
+            return self.ok()
+        if method == "get":
+            if page in GRIDS:
+                return self.ok(GRIDS[page], others={"max_rules": 64})
+            data = fixed()
+            return self.ok(data[page]) if page in data else self.reply({"error_code": "1014"})
+        grid = GRIDS.get(page)
+        if grid is None:
+            return self.reply({"error_code": "1014"})
+        if method == "add" and params["old"] == "add":
+            entry = dict(params["new"])
+            if "id" in params:
+                entry["id"] = str(1 + max([int(e["id"]) for e in grid] or [0]))
+            grid.insert(params["index"], entry)
+        elif method == "set" and grid[params["index"]] == params["old"]:
+            grid[params["index"]] = params["new"]
+        elif method == "delete" and params["index"].isdigit():
+            grid.pop(int(params["index"]))
+        else:
+            return self.reply({"error_code": "15101"})
+        self.ok(grid)
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8443
+    folder = tempfile.mkdtemp()
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=mock",
+                    "-keyout", folder + "/k.pem", "-out", folder + "/c.pem"], check=True, capture_output=True)
+    server = http.server.ThreadingHTTPServer(("", port), Router)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(folder + "/c.pem", folder + "/k.pem")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    print("Pretend router on port", port, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

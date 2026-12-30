@@ -1,0 +1,322 @@
+package app.er605manager
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.er605manager.core.About
+import app.er605manager.core.Change
+import app.er605manager.core.Ddns
+import app.er605manager.core.DdnsService
+import app.er605manager.core.Device
+import app.er605manager.core.Dhcp
+import app.er605manager.core.Forward
+import app.er605manager.core.Home
+import app.er605manager.core.Parse
+import app.er605manager.core.Peer
+import app.er605manager.core.Reservation
+import app.er605manager.core.RouterClient
+import app.er605manager.core.RouterException
+import app.er605manager.core.Tunnel
+import app.er605manager.core.with
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+
+enum class Phase { SignIn, Connecting, Ready, Lost, Restarting }
+
+enum class Page { Home, Devices, Ports, Network, Vpn }
+
+/** Asks before the password is first sent to a router, or when its certificate has changed. */
+data class TrustQuestion(val pin: String, val changed: Boolean)
+
+data class UiState(
+    val phase: Phase = Phase.SignIn,
+    val error: String? = null,
+    val trust: TrustQuestion? = null,
+    val refreshing: Boolean = false,
+    val saving: Boolean = false,
+    val home: Home? = null,
+    val about: About? = null,
+    val devices: List<Device>? = null,
+    val reservations: List<Reservation> = emptyList(),
+    val forwards: List<Forward>? = null,
+    val dhcp: List<Dhcp>? = null,
+    val tunnels: List<Tunnel>? = null,
+    val peers: List<Peer> = emptyList(),
+    val ddns: List<Ddns> = emptyList(),
+) {
+    val canEdit get() = phase == Phase.Ready && BuildConfig.EDITING
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
+
+    val saved = SavedRouter(app)
+    private val _state = MutableStateFlow(UiState())
+    val state = _state.asStateFlow()
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    private var client: RouterClient? = null
+    private var current: SignIn? = null
+    private var pin: String? = saved.pin
+    private var pinHost = saved.host
+    private var page = Page.Home
+    private var connecting: Job? = null
+    private var polling: Job? = null
+
+    init {
+        saved.password()?.let { current = SignIn(saved.host, saved.user, it, true) }
+    }
+
+    fun onStart() {
+        val phase = _state.value.phase
+        if (current != null && phase != Phase.Restarting && _state.value.trust == null) connect()
+    }
+
+    /** The router allows one sign-in at a time, so leaving the app frees it for the web page. */
+    fun onStop() {
+        polling?.cancel()
+        if (_state.value.phase == Phase.Restarting) return
+        connecting?.cancel()
+        val old = client ?: return
+        client = null
+        viewModelScope.launch { old.signOut() }
+    }
+
+    fun signIn(host: String, user: String, password: String, remember: Boolean) {
+        val address = host.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        if (address != pinHost) pin = null
+        pinHost = address
+        current = SignIn(address, user.trim(), password, remember)
+        connect()
+    }
+
+    fun answerTrust(yes: Boolean) {
+        val question = _state.value.trust ?: return
+        _state.update { it.copy(trust = null) }
+        if (yes) {
+            pin = question.pin
+            connect()
+        } else {
+            _state.update { it.copy(phase = Phase.SignIn, error = null) }
+        }
+    }
+
+    fun signOut() {
+        polling?.cancel()
+        connecting?.cancel()
+        saved.forgetPassword()
+        current = null
+        val old = client
+        client = null
+        viewModelScope.launch { old?.signOut() }
+        _state.value = UiState()
+    }
+
+    fun connect() {
+        val login = current ?: return
+        connecting?.cancel()
+        polling?.cancel()
+        connecting = viewModelScope.launch {
+            _state.update { it.copy(phase = if (it.home != null) it.phase else Phase.Connecting, error = null) }
+            try {
+                open(login)
+            } catch (e: Exception) {
+                fail(e)
+            }
+        }
+    }
+
+    private suspend fun open(login: SignIn) {
+        val router = RouterClient(login.host, pin)
+        router.signIn(login.user, login.password)
+        client = router
+        saved.save(login.host, login.user, login.password.takeIf { login.remember }, pin!!)
+        val about = Parse.about(router.read("admin/firmware", "upgrade"))
+        val home = readHome(router)
+        _state.update { it.copy(phase = Phase.Ready, home = home, about = about, error = null) }
+        startPolling()
+    }
+
+    private suspend fun readHome(router: RouterClient) = Parse.home(
+        router.read("admin/interface", "status2"),
+        router.readIfPresent("admin/sys_status", "all_usage"),
+        router.readIfPresent("admin/time", "settings"),
+    )
+
+    private fun startPolling() {
+        polling?.cancel()
+        polling = viewModelScope.launch {
+            try {
+                if (page != Page.Home) load(page)
+                while (isActive) {
+                    delay(5_000)
+                    val router = client ?: break
+                    if (page == Page.Home && !_state.value.saving) {
+                        val home = readHome(router)
+                        _state.update { it.copy(home = home) }
+                    }
+                }
+            } catch (e: Exception) {
+                fail(e)
+            }
+        }
+    }
+
+    private fun fail(e: Exception) {
+        if (e is CancellationException) throw e
+        polling?.cancel()
+        when (e) {
+            is RouterException.UnknownCertificate ->
+                _state.update { it.copy(trust = TrustQuestion(e.pin, changed = pin != null), error = null) }
+            // Trying a refused password again could lock the router, so ask for it instead.
+            is RouterException.SignInRefused, is RouterException.Locked -> {
+                saved.forgetPassword()
+                current = null
+                _state.value = UiState(error = e.message)
+            }
+            else -> _state.update {
+                it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
+            }
+        }
+    }
+
+    fun show(target: Page) {
+        page = target
+        if (_state.value.phase == Phase.Ready) refresh(quiet = true)
+    }
+
+    fun refresh(quiet: Boolean = false) {
+        viewModelScope.launch {
+            if (!quiet) _state.update { it.copy(refreshing = true) }
+            try {
+                load(page)
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                _state.update { it.copy(refreshing = false) }
+            }
+        }
+    }
+
+    private suspend fun load(target: Page) {
+        val router = client ?: return
+        when (target) {
+            Page.Home -> readHome(router).let { home -> _state.update { it.copy(home = home) } }
+            Page.Devices -> {
+                val reservations = Parse.reservations(router.read("admin/dhcps", "reservation"))
+                val devices = Parse.devices(router.read("admin/dhcps", "client"), reservations, _state.value.home?.lans.orEmpty())
+                _state.update { it.copy(devices = devices, reservations = reservations) }
+            }
+            Page.Ports -> Parse.forwards(router.read("admin/nat", "vs")).let { list -> _state.update { it.copy(forwards = list) } }
+            Page.Network -> Parse.dhcp(router.read("admin/dhcps", "lan")).let { list -> _state.update { it.copy(dhcp = list) } }
+            Page.Vpn -> {
+                val tunnels = Parse.tunnels(router.readIfPresent("admin/wireguard", "wireguard"))
+                val peers = Parse.peers(router.readIfPresent("admin/wireguard", "peers"))
+                val ddns = DdnsService.entries.flatMap { Parse.ddns(it, router.readIfPresent("admin/${it.path}", it.path)) }
+                _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns) }
+            }
+        }
+    }
+
+    /** Sends one change, then reads the page back so the screen shows what the router really kept. */
+    private fun change(done: String, onDone: () -> Unit = {}, send: suspend (RouterClient) -> Unit) {
+        val router = client ?: return
+        if (_state.value.saving || !_state.value.canEdit) return
+        val target = page
+        viewModelScope.launch {
+            _state.update { it.copy(saving = true) }
+            try {
+                send(router)
+                load(target)
+                onDone()
+                _messages.send(done)
+            } catch (e: RouterException.Rejected) {
+                _messages.send(e.message!!)
+                runCatching { load(target) }
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                _state.update { it.copy(saving = false) }
+            }
+        }
+    }
+
+    fun reserve(old: Reservation?, mac: String, ip: String, note: String, lan: String, onDone: () -> Unit) =
+        change("Reserved $ip", onDone) { router ->
+            val new = Change.reservation(old, mac, ip, note, lan)
+            if (old == null) router.add("admin/dhcps", "reservation", _state.value.reservations.size, new, "id")
+            else router.edit("admin/dhcps", "reservation", old, new, "id")
+        }
+
+    fun unreserve(entry: Reservation, onDone: () -> Unit) = change("Reservation removed", onDone) {
+        it.delete("admin/dhcps", "reservation", entry, "id", entry.lan)
+    }
+
+    fun saveForward(old: Forward?, new: JsonObject, onDone: () -> Unit) = change("Rule saved", onDone) { router ->
+        if (old == null) router.add("admin/nat", "vs", _state.value.forwards.orEmpty().size, new)
+        else router.edit("admin/nat", "vs", old, new)
+    }
+
+    fun toggleForward(rule: Forward, on: Boolean) =
+        change("${rule.name} is ${onOff(on)}") { it.edit("admin/nat", "vs", rule, rule.raw.with("enable" to onOff(on))) }
+
+    fun deleteForward(rule: Forward, onDone: () -> Unit) =
+        change("Rule deleted", onDone) { it.delete("admin/nat", "vs", rule) }
+
+    fun saveDhcp(old: Dhcp, new: JsonObject, onDone: () -> Unit) =
+        change("Saved. Devices pick it up when they reconnect", onDone) { it.edit("admin/dhcps", "lan", old, new) }
+
+    fun toggleTunnel(tunnel: Tunnel, on: Boolean) = change("${tunnel.name} is ${onOff(on)}") {
+        it.edit("admin/wireguard", "wireguard", tunnel, tunnel.raw.with("status" to onOff(on)), "id")
+    }
+
+    fun toggleDdns(entry: Ddns, on: Boolean) = change("${entry.domain} is ${onOff(on)}") {
+        it.edit("admin/${entry.service.path}", entry.service.path, entry, entry.raw.with("enable" to onOff(on)))
+    }
+
+    private fun onOff(on: Boolean) = if (on) "on" else "off"
+
+    fun reboot() {
+        val router = client ?: return
+        val login = current ?: return
+        polling?.cancel()
+        connecting = viewModelScope.launch {
+            try {
+                router.command("admin/system", "reboot")
+            } catch (e: RouterException.Rejected) {
+                _messages.send(e.message!!)
+                startPolling()
+                return@launch
+            } catch (_: RouterException) {
+                // The router can drop the connection as it goes down.
+            }
+            client = null
+            _state.update { it.copy(phase = Phase.Restarting) }
+            delay(60_000)
+            repeat(40) {
+                try {
+                    open(login)
+                    return@launch
+                } catch (_: RouterException.Unreachable) {
+                    delay(5_000)
+                } catch (_: RouterException.Unexpected) {
+                    delay(5_000)
+                } catch (e: Exception) {
+                    fail(e)
+                    return@launch
+                }
+            }
+            fail(RouterException.Unreachable(login.host))
+        }
+    }
+}

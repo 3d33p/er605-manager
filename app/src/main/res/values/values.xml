@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">ER605 Manager</string>
+    <color name="ic_launcher_background">#00696D</color>
+    <style name="Theme.ER605Manager" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <color name="window">#F4FBFA</color>
+</resources>
