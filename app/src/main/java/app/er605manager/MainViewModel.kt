@@ -9,6 +9,7 @@ import app.er605manager.core.Ddns
 import app.er605manager.core.DdnsService
 import app.er605manager.core.Device
 import app.er605manager.core.Dhcp
+import app.er605manager.core.Firmware
 import app.er605manager.core.Forward
 import app.er605manager.core.Grid
 import app.er605manager.core.Home
@@ -18,6 +19,7 @@ import app.er605manager.core.Reservation
 import app.er605manager.core.RouterClient
 import app.er605manager.core.RouterException
 import app.er605manager.core.Tunnel
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -37,6 +39,13 @@ enum class Page { Home, Devices, Ports, Network, Vpn }
 /** Asks before the password is first sent to a router, or when its certificate has changed. */
 data class TrustQuestion(val pin: String, val changed: Boolean)
 
+sealed interface UpdateCheck {
+    data object Checking : UpdateCheck
+    data object UpToDate : UpdateCheck
+    data class Available(val firmware: Firmware) : UpdateCheck
+    data object Failed : UpdateCheck
+}
+
 data class UiState(
     val phase: Phase = Phase.SignIn,
     val theme: Theme = Theme.System,
@@ -46,6 +55,7 @@ data class UiState(
     val saving: Boolean = false,
     val home: Home? = null,
     val about: About? = null,
+    val update: UpdateCheck? = null,
     val devices: List<Device>? = null,
     val reservations: List<Reservation> = emptyList(),
     val forwards: List<Forward>? = null,
@@ -172,7 +182,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.save(login.host, login.user, login.password.takeIf { login.remember }, pin!!)
         val about = Parse.about(router.read("admin/firmware", "upgrade"))
         val home = readHome(router)
-        _state.update { it.copy(phase = Phase.Ready, home = home, about = about, error = null) }
+        _state.update { it.copy(
+                phase = Phase.Ready, home = home, about = about, error = null,
+                update = it.update.takeIf { _ -> it.about == about },
+            ) }
         startPolling()
     }
 
@@ -317,6 +330,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         change("${entry.domain} is ${onOff(on)}") { it.send(entry.service.grid, entry.service.grid.switch(entry, "enable", on)) }
 
     private fun onOff(on: Boolean) = if (on) "on" else "off"
+
+    /** Replaced in the emulator test, which shouldn't depend on TP-Link's site. */
+    internal var readPage: suspend (String) -> String = Firmware::download
+
+    /** Asks TP-Link's site, because the router can't check for updates by itself. */
+    fun checkForUpdate() {
+        val about = _state.value.about ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(update = UpdateCheck.Checking) }
+            val newest = try {
+                Firmware.page(about.hardware)?.let { Firmware.newest(readPage(it), about.hardware) }
+            } catch (_: IOException) {
+                null
+            }
+            val installed = Firmware.installed(about.firmware)
+            val result = when {
+                newest == null || installed == null -> UpdateCheck.Failed
+                newest > installed -> UpdateCheck.Available(newest)
+                else -> UpdateCheck.UpToDate
+            }
+            _state.update { it.copy(update = result) }
+        }
+    }
 
     fun reboot() {
         val router = client ?: return

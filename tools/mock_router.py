@@ -89,7 +89,7 @@ def fixed():
     ports = [{"t_name": "LAN%d" % (i + 1), "t_label": g["name"], "ipaddr": g["ipaddr"], "netmask": g["netmask"],
               "t_isup": True, "online_state": "0"} for i, g in enumerate(GRIDS["admin/dhcps?form=lan"])]
     return {
-        "admin/firmware?form=upgrade": {"model": "ER605", "hardware_version": "ER605 v2.30", "firmware_version": "2.4.5 (mock)"},
+        "admin/firmware?form=upgrade": {"model": "ER605", "hardware_version": "ER605 v2.30", "firmware_version": "2.4.5 Build 20260721 Rel.1"},
         "admin/interface?form=status2": {"normal": ports + [wan, {
             "t_proto": "pppoe", "online_state": "0", "t_isup": False, "macaddr": mac(201), "t_name": "WAN2", "t_label": "WAN/LAN2"}]},
         "admin/sys_status?form=all_usage": {"cpu_usage": {"core1": 7, "core2": 12}, "mem_usage": {"mem": 33},

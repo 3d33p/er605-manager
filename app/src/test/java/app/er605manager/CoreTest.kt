@@ -95,6 +95,22 @@ class CoreTest {
         for (text in listOf("Tapo C210", "₹é 100% +/@", "")) assertEquals(text, unescapeNote(escapeNote(text)))
     }
 
+    @Test fun newestFirmwareIsForThisHardwareOnly() {
+        val page = """<h3>ER605(UN)_V2.30_2.4.5 Build 20260721</h3> <a>ER605(UN) _V2.30_2.4.4 Build 20260630</a>
+            <p>ER605(UN)_V2.30_2.4.11&nbsp;Build 20261112</p> <p>ER605(UN)_V2.30_2.4.3_Build 20260512</p>
+            <p>ER605(UN)_V2.36_2.9.0 Build 20270101</p><a href="ER605(UN)_V2_3.0.0 Build 20270101.zip">"""
+        val newest = Firmware.newest(page, "ER605 v2.30")
+        assertEquals(Firmware("2.4.11", 20261112), newest)
+        val installed = Firmware.installed("2.4.5 Build 20260721 Rel.81048")!!
+        assertTrue(newest!! > installed)
+        assertTrue(Firmware("2.4.5", 20260722) > installed)
+        assertNull(Firmware.newest(page, "ER605 v2.3"))
+        assertNull(Firmware.newest("<html></html>", "ER605 v2.30"))
+        assertNull(Firmware.newest(page, "../x"))
+        assertEquals("https://support.omadanetworks.com/en/download/firmware/er605/v2.30/", Firmware.page("ER605 v2.30"))
+        assertNull(Firmware.page("ER605 v2.30/../../x"))
+    }
+
     @Test fun checksCatchBadInput() {
         assertNull(Check.ipIn("192.168.1.9", "192.168.1.1", "255.255.255.0"))
         for (bad in listOf("192.168.0.9", "192.168.1.1", "192.168.1.0", "192.168.1.255", "192.168.1", "1.2.3.400", ""))

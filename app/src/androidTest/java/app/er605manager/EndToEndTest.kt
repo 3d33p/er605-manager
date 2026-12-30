@@ -113,6 +113,24 @@ class EndToEndTest {
         shot("home-dark")
         ui.onNode(hasScrollAction()).performScrollToNode(hasText("Restart router"))
         shot("home-dark-bottom")
+        val model = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
+        model.readPage = { throw java.io.IOException("offline") }
+        fun check() {
+            ui.onNode(hasScrollAction()).performScrollToNode(hasText("Check for firmware update"))
+            // A tap could land on a message bar that's covering the button.
+            ui.onNodeWithText("Check for firmware update").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        check()
+        wait("Couldn't find the newest version")
+        shot("update-failed")
+        model.readPage = { "ER605(UN)_V2.30_2.4.5 Build 20260721" }
+        check()
+        wait("You have the newest firmware")
+        model.readPage = { "ER605(UN)_V2.30_2.4.11 Build 20261112" }
+        check()
+        wait("Firmware 2.4.11 is available")
+        ui.onNode(hasScrollAction()).performScrollToNode(hasText("Restart router"))
+        shot("update")
         for (name in listOf("Devices", "Ports", "Network", "VPN")) {
             tab(name)
             shot("dark-$name")

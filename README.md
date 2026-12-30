@@ -2,7 +2,7 @@
 
 An Android app for the TP-Link ER605 router in standalone mode, with no Omada controller needed.
 
-- **Home**: internet status for each WAN, CPU and memory, uptime, and a restart button.
+- **Home**: internet status for each WAN, CPU and memory, uptime, firmware update check, and a restart button.
 - **Devices**: who has an address, with search. Tap one to reserve its IP.
 - **Ports**: add, edit, switch and delete port forwarding rules.
 - **Network**: change DHCP ranges, lease times and DNS. WAN and LAN addresses are view-only.
@@ -13,7 +13,7 @@ An Android app for the TP-Link ER605 router in standalone mode, with no Omada co
 
 ## How it stays safe
 
-- The app talks only to your router. There is no cloud, account or tracking.
+- The app talks only to your router. The one exception is **Check for firmware update**, which reads TP-Link's download page when you tap it. There is no cloud, account or tracking.
 - The router signs its own certificate, so the app remembers it on first use and warns you if it changes.
 - The password is encrypted with a key held by Android. If the router refuses it, the app asks you again and never retries by itself, because repeated failures lock the router.
 - The router allows one sign-in at a time, so the app signs out when you leave it.

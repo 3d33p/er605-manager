@@ -27,6 +27,16 @@ admin/ddns provider|admin/ddns tplink|admin/ddns noip|admin/ddns dyndns|admin/tp
 admin/noipddns noipddns|admin/dynddns dynddns|admin/cmxddns cmxddns|admin/phddns phddns
 admin/ifstat list|admin/ifstat switch|admin/switch state|admin/switch statistic|admin/imb arp_list
 admin/customddns customddns|admin/reboot_schedule reboot_schedule|admin/menu advanced_menu
+admin/access_ctl acl_inner|admin/mac_filter mode|admin/mac_filter black_list|admin/mac_filter white_list
+admin/upnp upnp_global|admin/upnp server_rule|admin/mdns mdns|admin/mdns rules|admin/nat one_nat|admin/nat pt|admin/nat alg
+admin/route config|admin/policy_route policy_route|admin/qos_ctl status|admin/qos_ctl bandwidth
+admin/session_limits status|admin/session_limits rule_list|admin/session_limits monitor
+admin/dnsproxy_security doh_global|admin/dnsproxy_security doh_servers|admin/dnsproxy_security dot_global
+admin/dnsproxy_security dot_servers|admin/dnsproxy_security cache_setup|admin/dnsproxy_security dns_override
+admin/remote_mngt remote_mngt|admin/imb setting|admin/imb bind_list|admin/arplist getlist
+admin/url_filter enable|admin/url_filter url_list|admin/webfilter webfilter_global|admin/webfilter webfilter_list
+admin/vlansetting vlansettinglist|admin/vlansetting portsettinglist|admin/vpn_server vpn_server|admin/vpn_client client
+admin/time_mngt timeobj_list|admin/ipgroup group|admin/firmware config
 """
 
 SECRET = re.compile(r"pass|pwd|psk|secret|token|user|account|email|domain|private|public_?key|"
@@ -145,17 +155,10 @@ class Router:
         self.stok = answer["result"]["stok"]
 
 
-# The router's settings pages that the app covers.
-PAGES = """system_state ifstat switch_portStatus dhcp_lan_settings_standalone dhcp_client dhcp_static
-virtual_server nat_dmz upnp vpn_wireguard vpn_peers vpn_server vpn_site_to_site server_status
-custom_ddns noipddns dynddns cmxddns phddns tplink-ddns online balance_basic line_backup
-interface_wan_standalone firmware_reboot reboot_schedule""".split()
-
-
 def web_code(router):
     """The router's own page code. It shows what the web page sends when saving."""
-    todo = ["/webpages/pages/userrpm/%s.html" % p for p in PAGES]
-    todo += ["/webpages/index.html", "/webpages/login.html"]
+    todo = ["/webpages/pages/frame/advanced.html", "/webpages/pages/userrpm/firmware_upgrade.html",
+            "/webpages/index.html", "/webpages/login.html"]
     seen, files, size = set(todo), {}, 0
     while todo and len(seen) < 900 and size < 25_000_000:
         path = todo.pop(0)
@@ -171,6 +174,8 @@ def web_code(router):
         found = re.findall(r"""["'(=]\s*(?:\./|/webpages/|\.\./)*((?:[\w~.-]+/)*[\w~.-]+\.(?:js|html))\b""", text)
         if "webpack" in text or "chunk" in text:
             found += ["js/%s.%s.js" % p for p in re.findall(r'"?([\w~-]+)"?:"([0-9a-f]{8,20})"', text)]
+        if path.endswith("/advanced.html"):  # the menu, which names every settings page
+            found += ["pages/userrpm/" + p for p in re.findall(r'url: ?"([\w-]+\.html)"', text)]
         for f in found:
             f = "/webpages/" + f
             if f not in seen and ".." not in f:
