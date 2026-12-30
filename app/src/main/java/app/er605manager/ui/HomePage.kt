@@ -43,7 +43,7 @@ import app.er605manager.R
 import app.er605manager.core.*
 
 @Composable
-fun HomePage(state: UiState, model: MainViewModel, onUpdate: () -> Unit) {
+fun HomePage(state: UiState, model: MainViewModel, onNetwork: () -> Unit, onUpdate: () -> Unit) {
     val home = state.home
     PageList(state, model) {
         if (home == null) {
@@ -65,11 +65,17 @@ fun HomePage(state: UiState, model: MainViewModel, onUpdate: () -> Unit) {
         itemsIndexed(home.wans) { i, wan ->
             ListRow(
                 wan.label,
-                listOf(wan.type, wan.ip).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                listOf(wan.type, wan.ip).filter { it.isNotEmpty() }.joinToString("  ·  ") + state.fibreLine(wan.id),
                 groupShape(i, home.wans.size),
                 if (wan.online) R.drawable.ic_online else R.drawable.ic_offline,
                 Modifier.padding(bottom = 2.dp), highlighted = wan.online,
-            ) { Pill(if (wan.online) "Online" else if (wan.linked) "No internet" else "Down", wan.online) }
+                onClick = if (state.ontOn && wan.id in state.onts) onNetwork else null,
+            ) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill(if (wan.online) "Online" else if (wan.linked) "No internet" else "Down", wan.online)
+                    FibreWarning(state, wan.id)
+                }
+            }
         }
         if (home.ports.isNotEmpty()) item {
             Section("Ethernet ports", Modifier.padding(top = 12.dp)) {

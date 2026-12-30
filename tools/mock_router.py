@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A pretend ER605 for testing the app: python mock_router.py [port]
 
-Sign in with admin / test-password. All names and addresses are made up.
+Sign in with admin / test-password. The next port up is a pretend ONT, with the password `ont-password !`. All names and addresses are made up.
 """
 import base64, hashlib, http.server, json, re, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, quote
@@ -283,6 +283,57 @@ class Router(http.server.BaseHTTPRequestHandler):
         self.ok(grid)
 
 
+class Ont(http.server.BaseHTTPRequestHandler):
+    """A pretend XZ000-G7. Its password is ont-password. Like the real one, it hangs up on sign-out."""
+    tries, session = 0, None
+    DATA = {
+        "DEV2_OPTC_GPON_CFG": ("gl", [{"ponType": "GPON", "status": "0", "transceiverTemperature": "8707", "supplyVottage": "3228",
+                                       "biasCurrent": "6222", "TXPower": "17654", "RXPower": "11", "ponMode": "EPON", "xponStatus": "registered"}]),
+        "DEV2_DEV_INFO": ("go", {"modelName": "XZ000-G7", "softwareVersion": "0.1.0 3.0.0 v6066.0", "upTime": "744140"}),
+        "DEV2_MEM_STATUS": ("go", {"total": "24360", "free": "13620"}),
+        "DEV2_PROC_STATUS": ("go", {"CPUUsage": "7"})}
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, text, cookie=None):
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        if cookie:
+            self.send_header("Set-Cookie", cookie + "; path=/")
+        self.end_headers()
+        body = text.encode()
+        self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body))
+
+    def inside(self):
+        return Ont.session and "JSESSIONID=" + Ont.session in (self.headers.get("Cookie") or "")
+
+    def do_GET(self):
+        self.reply('<script>var token="%s";</script>' % Ont.session if self.inside() else
+                   'x.open("POST","/cgi/login?UserName="+name)<script> var authTimes=%d; var forbidFlag=0; '
+                   'var modelName="XZ000-G7"; var adminType="user";</script>' % Ont.tries)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        print("ONT", re.sub("Passwd=[^&]*", "Passwd=...", self.path), body.strip(), flush=True)
+        if self.path == "/cgi/getBusy":
+            return self.reply("var isLogined=%d;\nvar isBusy=0;\n$.ret=0;" % bool(Ont.session))
+        if self.path.startswith("/cgi/login"):
+            if self.path == "/cgi/login?UserName=user&Passwd=ont-password%20!&Action=1&LoginStatus=0":
+                Ont.tries, Ont.session = 0, "o%d" % time.time_ns()
+                return self.reply("$.ret=0;", "JSESSIONID=" + Ont.session)
+            Ont.tries += 1
+            return self.reply("$.ret=0;")
+        ask = json.loads(body)
+        if not self.inside() or self.headers["TokenID"] != Ont.session:
+            return self.send_error(403)
+        if ask["oid"] == "/cgi/logout":
+            Ont.session = None
+            return self.connection.close()
+        operation, data = Ont.DATA[ask["oid"]]
+        self.reply(json.dumps({"success": True, "errorcode": 0, "data": data} if ask["operation"] == operation else {"success": False, "errorcode": 9003}))
+
+
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8443
     folder = tempfile.mkdtemp()
@@ -292,6 +343,7 @@ def main():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(folder + "/c.pem", folder + "/k.pem")
     server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=http.server.ThreadingHTTPServer(("", port + 1), Ont).serve_forever, daemon=True).start()
     print("Pretend router on port", port, flush=True)
     server.serve_forever()
 

@@ -238,7 +238,7 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSetting
                 ErrorCard(state.error.orEmpty()) { FilledTonalButton(model::connect) { Text("Retry") } }
             }
             when (page) {
-                Page.Home -> HomePage(state, model) { open(Page.Firmware) }
+                Page.Home -> HomePage(state, model, { open(Page.Network) }) { open(Page.Firmware) }
                 Page.Devices -> DevicesPage(state, model)
                 Page.Ports -> PortsPage(state, model, adding) { adding = false }
                 Page.Network -> NetworkPage(state, model)

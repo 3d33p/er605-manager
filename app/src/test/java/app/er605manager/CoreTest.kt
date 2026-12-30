@@ -266,6 +266,38 @@ class CoreTest {
         assertTrue(refused(flipped).contains("damaged"))
     }
 
+    private fun optics(rx: Int, more: String = "") = json("""{"ponType":"GPON","status":"0","transceiverTemperature":"8707","supplyVottage":"3228",
+        "biasCurrent":"6222","TXPower":"17654","RXPower":"$rx","ponMode":"EPON","xponStatus":"registered"$more}""") as JsonObject
+
+    @Test fun ontValuesMatchItsOwnPage() {
+        val r = OntReading.parse(
+            optics(11), json("""{"upTime":"744140","modelName":"XZ000-G7"}""") as JsonObject,
+            json("""{"total":"24360","free":"13620"}""") as JsonObject, json("""{"CPUUsage":"76"}""") as JsonObject,
+        )
+        assertEquals(listOf("-29.59", "2.47", "34.40", "3.228", "12.44"), listOf("%.2f".format(r.rx), "%.2f".format(r.tx), "%.2f".format(r.temperature), "%.3f".format(r.volts), "%.2f".format(r.bias)))
+        assertEquals(listOf("EPON", "Registered", 44, 76), listOf(r.type, r.status, r.memory, r.cpu))
+        val none = JsonObject(emptyMap())
+        fun signal(rx: Int) = OntReading.parse(optics(rx), none, none, none).signal
+        assertEquals(listOf(Signal.None, Signal.Low, Signal.Weak, Signal.Good, Signal.Strong), listOf(0, 11, 21, 50, 9000).map(::signal))
+    }
+
+    @Test fun ontHistoryKeepsChanges() {
+        var h = OntReading.remember(emptyList(), 1000, 50)
+        h = OntReading.remember(h, 1300, 11)
+        assertEquals(listOf(50), h.map { it.raw })
+        h = OntReading.remember(h, 1700, 11)
+        h = OntReading.remember(h, 2400, 11)
+        assertEquals(listOf(50, 11), h.map { it.raw })
+        assertEquals(3, OntReading.remember(h, 6000, 11).size)
+        assertEquals(500, OntReading.remember(List(500) { RxPoint(it * 5000L, 11) }, 9_000_000, 12).size)
+    }
+
+    @Test fun ontPasswordsGoOnlyToPrivateAddresses() {
+        assertNull(OntClient.problem("192.168.10.1"))
+        for (bad in listOf("", "8.8.8.8", "example.com", "192.168.10", "192.168.10.1:0", "192.168.10.1:x")) assertNotNull(bad, OntClient.problem(bad))
+        assertEquals("a%20b!@&%22%23%E2%82%B9%0D%0A", OntClient.escape("a b!@&\"#₹\r\n"))
+    }
+
     @Test fun appNamesFollowTheDevice() {
         val reserved = Parse.reservations(json("""[{"mac":"02-00-00-00-00-01","ip":"192.168.0.9","note":"Plug"},{"mac":"02-00-00-00-00-02","ip":"192.168.0.8","note":""}]"""))
         val state = UiState(

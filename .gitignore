@@ -8,3 +8,4 @@ local.properties
 *.jks
 *.apk
 er605-probe.zip
+__pycache__/

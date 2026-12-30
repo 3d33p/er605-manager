@@ -82,12 +82,12 @@ fun Detail(label: String, value: String) {
 }
 
 @Composable
-fun Pill(text: String, good: Boolean, modifier: Modifier = Modifier) {
+fun Pill(text: String, good: Boolean, modifier: Modifier = Modifier, bad: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier, CircleShape,
-        color = if (good) colors.primaryContainer else colors.surfaceContainerHighest,
-        contentColor = if (good) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        color = if (bad) colors.errorContainer else if (good) colors.primaryContainer else colors.surfaceContainerHighest,
+        contentColor = if (bad) colors.onErrorContainer else if (good) colors.onPrimaryContainer else colors.onSurfaceVariant,
     ) {
         Text(text, Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }

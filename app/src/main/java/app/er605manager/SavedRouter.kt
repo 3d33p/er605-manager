@@ -6,7 +6,10 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import app.er605manager.core.Site
+import app.er605manager.core.OntSetup
+import app.er605manager.core.RxPoint
 import app.er605manager.core.asObject
+import app.er605manager.core.on
 import app.er605manager.core.text
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -41,6 +44,45 @@ class SavedRouter(context: Context) {
         get() = runCatching { Json.parseToJsonElement(prefs.getString("names", null) ?: "{}").asObject() }.getOrNull()
             ?.let { o -> o.keys.associateWith { o.text(it) } }.orEmpty()
         set(value) = prefs.edit { putString("names", JsonObject(value.mapValues { JsonPrimitive(it.value) }).toString()) }
+
+    var ontOn: Boolean
+        get() = prefs.getBoolean("ont_on", false)
+        set(value) = prefs.edit { putBoolean("ont_on", value) }
+
+    /** The ONTs being monitored, by the connection they're on. */
+    var onts: Map<String, OntSetup>
+        get() = runCatching { Json.parseToJsonElement(prefs.getString("onts", null) ?: "{}").asObject() }.getOrNull()
+            ?.mapValues { (_, o) -> OntSetup(o.asObject().text("host"), o.asObject().on("same")) }.orEmpty()
+        set(value) = prefs.edit {
+            putString("onts", JsonObject(value.mapValues { (_, o) ->
+                JsonObject(mapOf("host" to JsonPrimitive(o.host), "same" to JsonPrimitive(if (o.same) "on" else "off")))
+            }).toString())
+        }
+
+    fun ontPassword(wan: String) = secret("ont_password_$wan")
+
+    fun saveOntPassword(wan: String, password: String?) = prefs.edit {
+        if (password == null) remove("ont_password_$wan") else putString("ont_password_$wan", encrypt(password))
+    }
+
+    /** Set once an ONT refuses its password, so the app doesn't try again and lock it. */
+    fun ontRefused(wan: String) = prefs.getBoolean("ont_refused_$wan", false)
+    fun setOntRefused(wan: String, refused: Boolean) = prefs.edit { putBoolean("ont_refused_$wan", refused) }
+
+    /** Whether the last sign-in to an ONT was the app's own and may still be open. */
+    fun ontOpen(wan: String) = prefs.getBoolean("ont_open_$wan", false)
+    fun setOntOpen(wan: String, open: Boolean) = prefs.edit { putBoolean("ont_open_$wan", open) }
+
+    fun ontHistory(wan: String): List<RxPoint> = prefs.getString("ont_history_$wan", null).orEmpty().split(',').mapNotNull { p ->
+        val time = p.substringBefore(':').toLongOrNull()
+        val raw = p.substringAfter(':', "").toIntOrNull()
+        if (time == null || raw == null) null else RxPoint(time, raw)
+    }
+
+    fun saveOntHistory(wan: String, points: List<RxPoint>) =
+        prefs.edit { putString("ont_history_$wan", points.joinToString(",") { "${it.time}:${it.raw}" }) }
+
+    fun forgetOnt(wan: String) = prefs.edit { listOf("password", "refused", "open", "history").forEach { remove("ont_${it}_$wan") } }
 
     fun password() = secret("password")
 

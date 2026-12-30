@@ -52,6 +52,7 @@ fun SettingsPage(state: UiState, model: MainViewModel) {
                 setOf(state.theme.name),
             ) { model.setTheme(Theme.valueOf(it.first())) }
         }
+        OntSettings(state, model)
         Section("Account", Modifier.padding(top = 12.dp)) {
             Detail("Signed in to", model.saved.host)
             Detail("App version", BuildConfig.VERSION_NAME)
@@ -62,7 +63,7 @@ fun SettingsPage(state: UiState, model: MainViewModel) {
             }
         }
     }
-    if (askSignOut) Confirm("Sign out?", "The app forgets your password. You can sign in again any time.", "Sign out") {
+    if (askSignOut) Confirm("Sign out?", "The app forgets your password, and any ONT passwords. You can sign in again any time.", "Sign out") {
         askSignOut = false
         if (it) model.signOut()
     }

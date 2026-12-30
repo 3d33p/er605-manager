@@ -48,6 +48,12 @@ sealed interface Download {
     class Checked(val release: Release, val file: ByteArray) : Download
 }
 
+/** An ONT being monitored. [problem] is why the last try failed, and [reading] is the last one that worked. */
+data class OntState(
+    val setup: OntSetup, val reading: OntReading? = null, val readAt: Long = 0, val triedAt: Long = 0, val busy: Boolean = false,
+    val problem: String? = null, val inUse: Boolean = false, val history: List<RxPoint> = emptyList(),
+)
+
 data class UiState(
     val phase: Phase = Phase.SignIn,
     val theme: Theme = Theme.System,
@@ -80,8 +86,12 @@ data class UiState(
     val balance: Balance? = null,
     val upnp: Upnp? = null,
     val restarts: List<Restart>? = null,
+    val ontOn: Boolean = false,
+    val onts: Map<String, OntState> = emptyMap(),
 ) {
     val canEdit get() = phase == Phase.Ready
+
+    fun wanName(id: String) = home?.wans?.find { it.id == id }?.label ?: id
 
     /** The devices with the names given in the app. */
     val named: List<Device>? get() = devices?.map { d -> names[d.mac]?.let { d.copy(name = it, routerName = d.name) } ?: d }
@@ -102,7 +112,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names))
+    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names, ontOn = saved.ontOn, onts = savedOnts()))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -169,9 +179,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         polling?.cancel()
         connecting?.cancel()
         saved.forgetPassword()
+        saved.onts.keys.forEach { saved.saveOntPassword(it, null) }
         current = null
         leave()
-        _state.update { UiState(theme = it.theme, site = it.site, names = it.names) }
+        _state.update { UiState(theme = it.theme, site = it.site, names = it.names, ontOn = it.ontOn, onts = it.onts) }
     }
 
     fun connect() {
@@ -234,6 +245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (page != Page.Home) load(page)
                 while (isActive) {
+                    readOnts()
                     delay(5_000)
                     val router = client ?: break
                     if (page == Page.Home && !_state.value.saving) {
@@ -257,7 +269,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
-                _state.update { UiState(theme = it.theme, site = it.site, names = it.names, error = e.message) }
+                _state.update { UiState(theme = it.theme, site = it.site, names = it.names, ontOn = it.ontOn, onts = it.onts, error = e.message) }
             }
             else -> _state.update {
                 it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
@@ -273,6 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh(quiet: Boolean = false) {
         viewModelScope.launch {
             if (!quiet) _state.update { it.copy(refreshing = true) }
+            if (!quiet && page in listOf(Page.Home, Page.Network)) readOnts(force = true)
             try {
                 load(page)
             } catch (e: Exception) {
@@ -552,6 +565,68 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseSite(site: Site) {
         saved.site = site
         _state.update { it.copy(site = site, update = null, download = null) }
+    }
+
+    private fun savedOnts() = saved.onts.mapValues { (wan, setup) ->
+        OntState(setup, history = saved.ontHistory(wan), problem = if (saved.ontRefused(wan)) OntException.Refused().message else null)
+    }
+
+    fun switchOnts(on: Boolean) {
+        saved.ontOn = on
+        _state.update { it.copy(ontOn = on) }
+        readOnts()
+    }
+
+    /** A null [password] keeps the saved one. */
+    fun saveOnt(wan: String, setup: OntSetup, password: String?) {
+        if (setup.same) saved.saveOntPassword(wan, null) else if (password != null) saved.saveOntPassword(wan, password)
+        if (saved.onts[wan]?.host != setup.host) saved.saveOntHistory(wan, emptyList())
+        saved.setOntRefused(wan, false)
+        saved.setOntOpen(wan, false)
+        saved.onts += wan to setup
+        _state.update { it.copy(onts = it.onts + (wan to OntState(setup, history = saved.ontHistory(wan)))) }
+        readOnt(wan)
+    }
+
+    fun removeOnt(wan: String) {
+        saved.onts -= wan
+        saved.forgetOnt(wan)
+        _state.update { it.copy(onts = it.onts - wan) }
+    }
+
+    private fun readOnts(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (_state.value.ontOn) _state.value.onts.forEach { (wan, ont) -> if (force || now - ont.triedAt > 300_000) readOnt(wan) }
+    }
+
+    /** Signs in, reads and signs out again, because the ONT also has just one session for everyone. */
+    fun readOnt(wan: String, takeOver: Boolean = false) {
+        val setup = _state.value.onts[wan]?.takeIf { !it.busy }?.setup ?: return
+        if (_state.value.phase != Phase.Ready || saved.ontRefused(wan)) return
+        // Ignores the answer if the ONT was changed or removed while it was being read.
+        fun set(change: (OntState) -> OntState) = _state.update { s ->
+            val ont = s.onts[wan]?.takeIf { it.setup == setup } ?: return@update s
+            s.copy(onts = s.onts + (wan to change(ont)))
+        }
+        val password = if (setup.same) current?.password else saved.ontPassword(wan)
+        val now = System.currentTimeMillis()
+        if (password == null) return set { it.copy(problem = "Enter this ONT's password in Settings.", triedAt = now) }
+        set { it.copy(busy = true, triedAt = now) }
+        viewModelScope.launch {
+            val client = OntClient(setup.host)
+            val result = withContext(Dispatchers.IO) { runCatching { client.read(password, takeOver || saved.ontOpen(wan)) } }
+            if (_state.value.onts[wan]?.setup != setup) return@launch
+            saved.setOntOpen(wan, !client.signedOut)
+            result.onSuccess { reading ->
+                val history = OntReading.remember(saved.ontHistory(wan), now / 1000, reading.rxRaw)
+                saved.saveOntHistory(wan, history)
+                set { it.copy(reading = reading, readAt = now, busy = false, problem = null, inUse = false, history = history) }
+            }.onFailure { e ->
+                if (e is OntException.Refused) saved.setOntRefused(wan, true)
+                val problem = if (e is OntException) e.message else "The connection to the ONT dropped."
+                set { it.copy(busy = false, problem = problem, inUse = e is OntException.InUse) }
+            }
+        }
     }
 
     /** Asks TP-Link's site, because the router can't check for updates by itself. */

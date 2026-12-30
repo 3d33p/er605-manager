@@ -74,6 +74,7 @@ fun NetworkPage(state: UiState, model: MainViewModel) {
                 Detail("DNS", w.dns.joinToString())
                 Detail("MAC address", w.mac.replace('-', ':'))
             }
+            OntCard(w.id, state, model)
         }
     }
     editing?.let { DhcpSheet(it, state, model) { editing = null } }

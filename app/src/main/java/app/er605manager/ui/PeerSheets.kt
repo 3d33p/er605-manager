@@ -65,7 +65,10 @@ fun PeerSheet(peer: Peer, server: VpnServer, state: UiState, model: MainViewMode
     var everything by rememberSaveable { mutableStateOf(false) }
     var dns by rememberSaveable { mutableStateOf("1.1.1.1") }
     var askRemove by remember { mutableStateOf(false) }
-    val config = WireGuard.config(server, peer.sid, host.trim(), everything, WireGuard.networks(server, state.home?.lans.orEmpty()), dns.trim())
+    // ONTs sit outside the home network, so they need their own way through the tunnel.
+    val onts = if (state.ontOn) state.onts.values.map { it.setup.host.substringBefore(':') + "/32" } else emptyList()
+    val networks = WireGuard.networks(server, state.home?.lans.orEmpty()) + onts
+    val config = WireGuard.config(server, peer.sid, host.trim(), everything, networks, dns.trim())
     val valid = Check.host(host.trim()) == null && (!everything || Check.ip(dns.trim()) == null)
     val files = androidx.compose.ui.platform.LocalContext.current.applicationContext.contentResolver
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
