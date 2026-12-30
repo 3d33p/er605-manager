@@ -281,6 +281,56 @@ class CoreTest {
         assertEquals(listOf(Signal.None, Signal.Low, Signal.Weak, Signal.Good, Signal.Strong), listOf(0, 11, 21, 50, 9000).map(::signal))
     }
 
+    @Test fun firewallRulesMatchTheRouterPage() {
+        val f = Parse.firewall(json("""[{"iptype":"ipv4","zone":["LAN"],"flag":"1","policy":"DROP","src":"IPGROUP_ADMIN_REV","time":"Any","dest":"IPGROUP_ONT",
+            "v6flag":"0","is_dst":"ipgroup","user":"1","is_src":"ipgroup","dst_domain":{},"service":"ALL","name":"ONT","srcIf":"","destIf":"","t_label":["LAN"],
+            "states":["new","established","invalid","related"]},{"name":"Six","iptype":"ipv6","zone":["VNET"],"policy":"ACCEPT","user":"1"}]"""),
+            json("""[{"flag":"system","name":"IPGROUP_ANY","rule_scope":["IP_ANY"]},{"flag":"user","name":"IPGROUP_ADMIN","rule_scope":["PC"],"comment":"x"}]"""),
+            json("""[{"name":"PC","type":"range","scope":"192.168.0.6-192.168.0.6"},{"name":"Net","type":"mask","scope_mask":"192.168.0.0/24"}]"""), null)
+        assertEquals(listOf(true, false), f.rules.map { it.editable })
+        assertEquals(listOf("192.168.0.6", null), f.addresses.map { it.ip })
+        assertEquals(listOf(true, false), f.groups.map { it.system })
+        val r = f.rules[0]
+        assertEquals("Everyone except IPGROUP_ADMIN", UiState().sideName(r.from))
+        assertEquals("Everyone except the router", UiState().sideName(Side("ipgroup", "Me_REV")))
+        val new = Change.rule(r, "ONT", true, "LAN", r.from, r.to, "ALL", null)
+        assertEquals(json("""["new","established","invalid","related"]"""), new["states"])
+        assertEquals("LAN|IPGROUP_ADMIN_REV|IPGROUP_ONT||1", listOf("zone", "src", "dest", "position", "flag").joinToString("|") { new.text(it) })
+        assertFalse("flag" in Grid.Rules.edit(r, new)["params"].asObject()["old"].asObject())
+        val network = Change.rule(null, "n", false, "VNET", Side("network", "IoT"), Side("ipgroup", "Me"), "ALL", 1)
+        assertEquals("|IoT|Me||1", listOf("src", "srcIf", "dest", "destIf", "position").joinToString("|") { network.text(it) })
+        assertEquals(json("""["new","established","related"]"""), network["states"])
+        assertEquals(json("""{"flag":"user","name":"IPGROUP_ADMIN","comment":"x","rule_scope":["PC","ip_1"]}"""), Change.group("IPGROUP_ADMIN", listOf("PC", "ip_1"), f.groups[1]))
+        fun risky(zone: String, to: String, block: Boolean = true) = Rule.risky(block, listOf(zone), Side("ipgroup", to))
+        assertEquals(listOf(true, true, true, false, false, false, false), listOf(risky("VNET", "Me"), risky("ALL", "Any"), risky("VNET", "X_REV"),
+            risky("LAN", "Any"), risky("VNET", "X"), risky("VNET", "Me", false), risky("VNET", "Me_REV")))
+    }
+
+    @Test fun wanNamesShowEverywhere() {
+        val wans = listOf("WAN1" to "WAN1", "WAN2" to "WAN/LAN2", "WAN3" to "WAN/LAN3")
+            .map { (id, label) -> Wan(id, label, true, true, "", "", "", "", emptyList(), "") }
+        val home = Home(wans, emptyList(), 0, 0, emptyList(), 0, emptyList()).named(mapOf("WAN2" to "BSNL", "WAN3" to "Backup line"))
+        assertEquals(listOf("WAN1", "BSNL", "Backup line"), home.wans.map { it.label })
+        assertEquals(listOf("WAN1", "WAN/LAN2", "WAN/LAN3"), home.named(emptyMap()).wans.map { it.label })
+        val none = JsonObject(emptyMap())
+        val state = UiState(home = home, balance = Balance(
+            true, true, listOf(Share(none, "WAN1", "1"), Share(none, "WAN/LAN3", "1")),
+            listOf(Backup(none, 0, listOf("WAN2", "WAN3"), "WAN/LAN2 and WAN/LAN3", "WAN1", "WAN1", "fault_all", true)), listOf("WAN2" to "WAN/LAN2"),
+        ))
+        val b = state.namedBalance!!
+        assertEquals(listOf("WAN1", "Backup line"), b.shares.map { it.name })
+        assertEquals("BSNL and Backup line", b.backups[0].primaryLabel)
+        assertEquals(listOf("WAN2" to "BSNL"), b.lines)
+    }
+
+    @Test fun farAwayOntsStayHidden() {
+        val ont = OntState(OntSetup("192.168.10.1", false), problem = "x")
+        assertNotNull(UiState(ontOn = true, onts = mapOf("WAN1" to ont)).ontOf("WAN1"))
+        assertNull(UiState(ontOn = true, onts = mapOf("WAN1" to ont.copy(away = true))).ontOf("WAN1"))
+        assertNull(UiState(ontOn = false, onts = mapOf("WAN1" to ont)).ontOf("WAN1"))
+        assertNull(UiState(ontOn = true, onts = mapOf("WAN1" to ont.copy(problem = null))).ontOf("WAN1"))
+    }
+
     @Test fun ontHistoryKeepsChanges() {
         var h = OntReading.remember(emptyList(), 1000, 50)
         h = OntReading.remember(h, 1300, 11)

@@ -69,7 +69,7 @@ fun HomePage(state: UiState, model: MainViewModel, onNetwork: () -> Unit, onUpda
                 groupShape(i, home.wans.size),
                 if (wan.online) R.drawable.ic_online else R.drawable.ic_offline,
                 Modifier.padding(bottom = 2.dp), highlighted = wan.online,
-                onClick = if (state.ontOn && wan.id in state.onts) onNetwork else null,
+                onClick = if (state.ontOf(wan.id) != null) onNetwork else null,
             ) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill(if (wan.online) "Online" else if (wan.linked) "No internet" else "Down", wan.online)

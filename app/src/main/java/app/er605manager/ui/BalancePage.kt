@@ -46,7 +46,7 @@ import app.er605manager.core.*
 fun BalancePage(state: UiState, model: MainViewModel) {
     var editing by remember { mutableStateOf<Backup?>(null) }
     var adding by remember { mutableStateOf(false) }
-    val balance = state.balance
+    val balance = state.namedBalance
     val ready = !state.saving && state.canEdit
     PageList(state, model) {
         if (balance == null) {

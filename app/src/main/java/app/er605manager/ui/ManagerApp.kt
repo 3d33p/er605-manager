@@ -49,7 +49,7 @@ private fun Page.label() = when (this) {
     Page.Home -> "Home"; Page.Devices -> "Devices"; Page.Network -> "Network"; Page.Vpn -> "VPN"
     Page.More -> "More"; Page.Ports -> "Port forwarding"; Page.Firmware -> "Firmware update"; Page.Backup -> "Backup"
     Page.Restarts -> "Scheduled restarts"; Page.Limits -> "Speed limits"; Page.Balance -> "Load balancing"
-    Page.Upnp -> "UPnP"; Page.Blocked -> "Blocked devices"; Page.Settings -> "Settings"
+    Page.Upnp -> "UPnP"; Page.Blocked -> "Blocked devices"; Page.Firewall -> "Firewall"; Page.Settings -> "Settings"
 }
 
 private fun Page.title() = when (this) {
@@ -213,6 +213,7 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSetting
             val label = when {
                 !state.canEdit -> null
                 page == Page.Ports && state.forwards != null -> "Add rule"
+                page == Page.Firewall && state.firewall != null -> "Add rule"
                 page == Page.Limits && state.limits != null -> "Add limit"
                 page == Page.Restarts && state.restarts != null -> "Add schedule"
                 else -> null
@@ -246,6 +247,7 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSetting
                 Page.More -> MorePage(state, model, open)
                 Page.Firmware -> FirmwarePage(state, model) { open(Page.Backup) }
                 Page.Backup -> BackupPage(state, model)
+                Page.Firewall -> FirewallPage(state, model, adding) { adding = false }
                 Page.Blocked -> BlockedPage(state, model)
                 Page.Restarts -> RestartsPage(state, model, adding) { adding = false }
                 Page.Limits -> LimitsPage(state, model, adding) { adding = false }

@@ -84,7 +84,7 @@ fun VpnPage(state: UiState, model: MainViewModel) {
         }
         item { GroupTitle("Dynamic DNS") }
         if (state.ddns.isEmpty()) item { Section("No dynamic DNS", note = "Add a service on the router's web page and it appears here.") {} }
-        items(state.ddns) { d ->
+        items(state.namedDdns) { d ->
             Section(
                 d.domain, Modifier.padding(bottom = 12.dp), note = listOf(d.service.label, d.wan).filter { it.isNotEmpty() }.joinToString("  ·  "),
                 action = { Switch(d.enabled, { model.toggleDdns(d, it) }, Modifier.semantics { contentDescription = d.domain }, enabled = ready) },

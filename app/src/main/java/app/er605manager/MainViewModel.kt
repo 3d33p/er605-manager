@@ -26,7 +26,7 @@ enum class Phase { SignIn, Connecting, Ready, Lost, Restarting, Updating }
 /** Pages with [tab] are in the bottom bar. Settings opens from the top bar, and the others from More. */
 enum class Page(val tab: Boolean = true) {
     Home, Devices, Network, Vpn, More,
-    Ports(false), Blocked(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Settings(false),
+    Ports(false), Blocked(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Firewall(false), Settings(false),
 }
 
 /** Asks before the password is first sent to a router, or when its certificate has changed. */
@@ -51,7 +51,9 @@ sealed interface Download {
 /** An ONT being monitored. [problem] is why the last try failed, and [reading] is the last one that worked. */
 data class OntState(
     val setup: OntSetup, val reading: OntReading? = null, val readAt: Long = 0, val triedAt: Long = 0, val busy: Boolean = false,
-    val problem: String? = null, val inUse: Boolean = false, val history: List<RxPoint> = emptyList(),
+    val problem: String? = null, val inUse: Boolean = false,
+    /** Not on the same network, as over a VPN. It stays out of the way until it answers again. */
+    val away: Boolean = false, val history: List<RxPoint> = emptyList(),
 )
 
 data class UiState(
@@ -85,6 +87,7 @@ data class UiState(
     val limits: Limits? = null,
     val balance: Balance? = null,
     val upnp: Upnp? = null,
+    val firewall: Firewall? = null,
     val restarts: List<Restart>? = null,
     val ontOn: Boolean = false,
     val onts: Map<String, OntState> = emptyMap(),
@@ -92,6 +95,39 @@ data class UiState(
     val canEdit get() = phase == Phase.Ready
 
     fun wanName(id: String) = home?.wans?.find { it.id == id }?.label ?: id
+
+    /** For places where the router sends its own label. */
+    private fun wanLabel(label: String) = home?.wans?.find { it.routerLabel == label || it.id == label }?.label ?: label
+
+    /** An ONT worth showing with its connection. */
+    fun ontOf(wan: String): OntState? = onts[wan]?.takeIf { ontOn && !it.away && (it.reading != null || it.problem != null) }
+
+    val namedBalance get() = balance?.let { b ->
+        b.copy(
+            shares = b.shares.map { it.copy(name = wanLabel(it.name)) },
+            backups = b.backups.map { it.copy(primaryLabel = it.primary.joinToString(" and ", transform = ::wanLabel), backupLabel = wanLabel(it.backup)) },
+            lines = b.lines.map { (id, _) -> id to wanLabel(id) },
+        )
+    }
+
+    /** Names one end of a firewall rule in plain words. */
+    fun sideName(side: Side): String {
+        val name = when (side.base) {
+            "Any", "IPGROUP_ANY" -> "Anyone"
+            "Me" -> "The router"
+            else -> side.base.ifEmpty { "Set on the web page" }
+        }
+        return if (side.except) "Everyone except ${name.replaceFirstChar { if (side.base == "Me") it.lowercase() else it.toString() }}" else name
+    }
+
+    fun zoneName(zone: String) = when (zone) {
+        "LAN" -> "Local to internet"
+        "VNET" -> "Between local networks"
+        "ALL" -> "All traffic"
+        else -> "Coming in from ${wanLabel(zone)}"
+    }
+
+    val namedDdns get() = ddns.map { it.copy(wan = wanLabel(it.wan)) }
 
     /** The devices with the names given in the app. */
     val named: List<Device>? get() = devices?.map { d -> names[d.mac]?.let { d.copy(name = it, routerName = d.name) } ?: d }
@@ -237,7 +273,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         router.readIfPresent("admin/sys_status", "all_usage"),
         router.readIfPresent("admin/time", "settings"),
         router.readIfPresent("admin/switch", "state"),
-    )
+    ).named(saved.wanNames)
 
     private fun startPolling() {
         polling?.cancel()
@@ -314,6 +350,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 _state.update { it.copy(balance = balance) }
             }
+            Page.Firewall -> {
+                val firewall = Parse.firewall(
+                    router.read(Grid.Rules.path, Grid.Rules.form), router.read(Grid.Groups.path, Grid.Groups.form),
+                    router.read(Grid.Addresses.path, Grid.Addresses.form), router.readIfPresent("admin/service", "service"),
+                )
+                loadDevices(router)
+                _state.update { it.copy(firewall = firewall) }
+            }
             Page.Upnp -> {
                 val upnp = Parse.upnp(router.read("admin/upnp", "upnp_global"), router.readIfPresent("admin/upnp", "server_rule"))
                 loadDevices(router)
@@ -379,6 +423,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.names = names
         _state.update { it.copy(names = names) }
         _messages.trySend(if (device.mac in names) "Named $new" else "Using the router's name")
+    }
+
+    /** Names an internet connection in the app only. An empty name goes back to the router's. */
+    fun renameWan(wan: Wan, name: String) {
+        val new = name.trim()
+        val names = if (new.isEmpty() || new == wan.routerLabel) saved.wanNames - wan.id else saved.wanNames + (wan.id to new)
+        saved.wanNames = names
+        _state.update { it.copy(home = it.home?.named(names)) }
+        _messages.trySend(if (wan.id in names) "Named $new" else "Using the router's name")
     }
 
     fun reserve(old: Reservation?, mac: String, ip: String, note: String, lan: String, onDone: () -> Unit) =
@@ -479,7 +532,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val addresses = Parse.named(router.read(Grid.Addresses.path, Grid.Addresses.form))
         if (addresses.none { it.name == name }) router.send(Grid.Addresses, Grid.Addresses.add(addresses.size, Change.address(name, device.ip)))
         val groups = Parse.named(router.read(Grid.Groups.path, Grid.Groups.form))
-        if (groups.none { it.name == name }) router.send(Grid.Groups, Grid.Groups.add(groups.size, Change.group(name, name)))
+        if (groups.none { it.name == name }) router.send(Grid.Groups, Grid.Groups.add(groups.size, Change.group(name, listOf(name))))
         addLimit(router, Change.limit(null, name, _state.value.nameAt(device.ip) ?: device.ip, false, name, down, up, true))
     }
 
@@ -515,6 +568,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             break
         }
     }
+
+    fun saveRule(old: Rule?, new: JsonObject, onDone: () -> Unit) = change("Rule saved", onDone) { router ->
+        val grid = Grid.Rules
+        router.send(grid, if (old == null) grid.add(_state.value.firewall?.rules.orEmpty().size, new) else grid.edit(old, new))
+    }
+
+    fun deleteRule(rule: Rule, onDone: () -> Unit) =
+        change("Rule deleted", onDone) { it.send(Grid.Rules, Grid.Rules.delete(rule)) }
+
+    /** [addresses] are names the router knows. Each of [devices] gets one first if it needs it. */
+    fun saveGroup(old: AddressGroup?, name: String, addresses: List<String>, devices: List<String>, onDone: () -> Unit) =
+        change("Group saved", onDone) { router ->
+            val made = devices.map { ip ->
+                val entry = "ip_" + ip.replace('.', '_')
+                val list = Parse.named(router.read(Grid.Addresses.path, Grid.Addresses.form))
+                if (list.none { it.name == entry }) router.send(Grid.Addresses, Grid.Addresses.add(list.size, Change.address(entry, ip)))
+                entry
+            }
+            val new = Change.group(name, addresses + made, old)
+            val grid = Grid.Groups
+            router.send(grid, if (old == null) grid.add(_state.value.firewall?.groups.orEmpty().size, new) else grid.edit(old, new))
+        }
+
+    fun deleteGroup(group: AddressGroup, onDone: () -> Unit) =
+        change("Group deleted", onDone) { it.send(Grid.Groups, Grid.Groups.delete(group)) }
 
     fun saveBalance(on: Boolean, steady: Boolean, weights: List<String>, done: String) {
         val shares = _state.value.balance?.shares ?: return
@@ -596,7 +674,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun readOnts(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (_state.value.ontOn) _state.value.onts.forEach { (wan, ont) -> if (force || now - ont.triedAt > 300_000) readOnt(wan) }
+        if (_state.value.ontOn) _state.value.onts.forEach { (wan, ont) -> if (force || now - ont.triedAt > if (ont.away) 60_000 else 300_000) readOnt(wan) }
     }
 
     /** Signs in, reads and signs out again, because the ONT also has just one session for everyone. */
@@ -620,11 +698,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             result.onSuccess { reading ->
                 val history = OntReading.remember(saved.ontHistory(wan), now / 1000, reading.rxRaw)
                 saved.saveOntHistory(wan, history)
-                set { it.copy(reading = reading, readAt = now, busy = false, problem = null, inUse = false, history = history) }
+                set { it.copy(reading = reading, readAt = now, busy = false, problem = null, inUse = false, away = false, history = history) }
             }.onFailure { e ->
                 if (e is OntException.Refused) saved.setOntRefused(wan, true)
                 val problem = if (e is OntException) e.message else "The connection to the ONT dropped."
-                set { it.copy(busy = false, problem = problem, inUse = e is OntException.InUse) }
+                set { it.copy(busy = false, problem = problem, inUse = e is OntException.InUse, away = e is OntException.Unreachable || e is OntException.Unknown) }
             }
         }
     }

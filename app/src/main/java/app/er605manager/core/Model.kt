@@ -15,6 +15,8 @@ interface Entry {
 data class Wan(
     val id: String, val label: String, val online: Boolean, val linked: Boolean, val type: String,
     val ip: String, val mask: String, val gateway: String, val dns: List<String>, val mac: String,
+    /** The router's own name for it, when [label] was given in the app. */
+    val routerLabel: String = label,
 )
 
 data class Lan(val id: String, val label: String, val ip: String, val mask: String)
@@ -24,6 +26,9 @@ data class Home(
     val cpuHistory: List<Int>, val uptime: Long, val ports: List<EthernetPort>,
 ) {
     val online get() = wans.any { it.online }
+
+    /** Shows the names given in the app, by the router's id for each connection. */
+    fun named(names: Map<String, String>) = copy(wans = wans.map { it.copy(label = names[it.id] ?: it.routerLabel) })
 }
 
 /** A socket on the router. [speed] is null with nothing plugged in. */
@@ -85,6 +90,44 @@ data class Limits(val on: Boolean, val global: JsonObject, val list: List<SpeedL
 
 /** An entry the app only needs to find by its name. */
 data class Named(override val raw: JsonObject, override val index: Int, val name: String) : Entry
+
+/** One end of a firewall rule. The router marks "everyone except" by adding _REV to the name. */
+data class Side(val kind: String, val value: String) {
+    val network get() = kind == "network"
+    val except get() = value.endsWith("_REV")
+    val base get() = value.removeSuffix("_REV")
+}
+
+/** A firewall rule. The first one that matches decides. */
+data class Rule(
+    override val raw: JsonObject, override val index: Int,
+    val name: String, val block: Boolean, val service: String, val zones: List<String>, val from: Side, val to: Side,
+    /** False for the router's own rules and kinds that only its web page can edit. */
+    val editable: Boolean, val own: Boolean,
+) : Entry {
+    /** Blocking the router itself from the inside could shut out this app and the web page. */
+    val risky get() = risky(block, zones, to)
+
+    companion object {
+        fun risky(block: Boolean, zones: List<String>, to: Side) = block && zones.any { it == "VNET" || it == "ALL" } &&
+            !to.network && to.value != "Me_REV" && (to.base == "Me" || to.except || to.value in listOf("Any", "IPGROUP_ANY"))
+    }
+}
+
+/** An address or range the router knows by name. */
+data class Address(override val raw: JsonObject, override val index: Int, val name: String, val scope: String) : Entry {
+    /** Set when it's just one device. */
+    val ip get() = scope.removeSuffix("/32").split("-").distinct().singleOrNull()?.takeIf { ipNumber(it) != null }
+}
+
+data class AddressGroup(
+    override val raw: JsonObject, override val index: Int, val name: String, val members: List<String>, val system: Boolean,
+) : Entry
+
+data class Firewall(val rules: List<Rule>, val groups: List<AddressGroup>, val addresses: List<Address>, val services: List<String>) {
+    /** The router's word for anyone, which depends on its firmware. */
+    val anyone get() = if (groups.any { it.name == "IPGROUP_ANY" }) "IPGROUP_ANY" else "Any"
+}
 
 /** One connection's part of the traffic when load balancing is on. */
 data class Share(val raw: JsonObject, val name: String, val weight: String)
@@ -254,6 +297,25 @@ object Parse {
                 o.text("rate_max").toIntOrNull() ?: 0, o.text("mode") != "priv", o.on("enable"),
             )
         },
+    )
+
+    fun firewall(rules: JsonElement?, groups: JsonElement?, addresses: JsonElement?, services: JsonElement?) = Firewall(
+        rules.asObjects().mapIndexed { i, o ->
+            fun side(kind: String, group: String, network: String) = o.text(kind).ifEmpty { "ipgroup" }.let { Side(it, o.text(if (it == "network") network else group)) }
+            val from = side("is_src", "src", "srcIf")
+            val to = side("is_dst", "dest", "destIf")
+            val own = o.text("user") != "0"
+            val zones = o.list("zone")
+            Rule(
+                o, i, o.text("name"), o.text("policy") == "DROP", o.text("service").ifEmpty { "ALL" }, zones, from, to,
+                own && o.text("iptype") != "ipv6" && zones.size == 1 && listOf(from, to).all { it.kind in listOf("ipgroup", "network") }, own,
+            )
+        },
+        groups.asObjects().mapIndexed { i, o -> AddressGroup(o, i, o.text("name"), o.list("rule_scope"), o.text("flag") in listOf("system", "network")) },
+        addresses.asObjects().mapIndexed { i, o ->
+            Address(o, i, o.text("name"), if (o.text("type") == "mask") o.text("scope_mask").ifEmpty { o.text("scope") } else o.text("scope"))
+        },
+        services.asObjects().map { it.text("name") }.filter { it.isNotEmpty() },
     )
 
     fun named(e: JsonElement?) = e.asObjects().mapIndexed { i, o -> Named(o, i, o.text("name")) }

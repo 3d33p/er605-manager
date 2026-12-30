@@ -71,8 +71,17 @@ GRIDS = {
          "local_ipaddr": "10.1.0.1", "networktype": "local_network", "local_network": "LAN", ".type": "hidden",
          "peers": [peer(1, "Phone", 2), peer(2, "Laptop", 3)]}],
     "admin/qos?form=rule": [],
-    "admin/ipgroup?form=ipscope_reservation": [{"flag": "system", "name": "IP_LAN", "type": "mask", "scope_mask": "192.168.0.0/24"}],
-    "admin/ipgroup?form=ipgroup_reservation": [{"flag": "system", "name": "IPGROUP_ANY", "rule_scope": ["IP_LAN"]}],
+    "admin/ipgroup?form=ipscope_reservation": [{"flag": "system", "name": "IP_LAN", "type": "mask", "scope_mask": "192.168.0.0/24"},
+                                              {"flag": "user", "name": "Desktop", "type": "range", "scope": "192.168.0.6-192.168.0.6", "comment": ""},
+                                              {"flag": "user", "name": "ONTs", "type": "range", "scope": "192.168.10.1-192.168.11.1", "comment": ""}],
+    "admin/ipgroup?form=ipgroup_reservation": [{"flag": "system", "name": "IPGROUP_ANY", "rule_scope": ["IP_LAN"]},
+                                              {"flag": "user", "name": "IPGROUP_ADMIN", "rule_scope": ["Desktop"], "comment": ""},
+                                              {"flag": "user", "name": "IPGROUP_ONT", "rule_scope": ["ONTs"], "comment": ""}],
+    "admin/access_ctl?form=acl_inner": [
+        {"iptype": "ipv4", "zone": ["LAN"], "flag": "1", "policy": "DROP", "src": "IPGROUP_ADMIN_REV", "time": "Any", "dest": "IPGROUP_ONT",
+         "v6flag": "0", "is_dst": "ipgroup", "user": "1", "is_src": "ipgroup", "dst_domain": {}, "service": "ALL", "name": "ONT_Access_Control",
+         "srcIf": "", "destIf": "", "t_label": ["LAN"], "states": ["new", "established", "invalid", "related"]}],
+    "admin/service?form=service": [{"name": "ALL"}, {"name": "FTP"}, {"name": "HTTPS"}],
     "admin/balance?form=line_backup": [
         {"state": "off", "slave_iface": "WAN1", "t_master_label": ["WAN/LAN2"], "master_iface": ["WAN2"], "t_slave_label": "WAN1",
          "timeobj": "--", "mode": "fault_all", "submode": "all"}],
@@ -89,6 +98,7 @@ HIDDEN = {
     "admin/vpn_server?form=vpn_server": ("key", {".type", "local_ipaddr"}),
     "admin/balance?form=line_backup": ("key", {"submode"}),
     "admin/reboot_schedule?form=reboot_schedule": ("id", {"id"}),
+    "admin/access_ctl?form=acl_inner": ("key", {"flag", "v6flag"}),
 }
 LEASES = [(1, "ap", "192.168.0.2"), (2, "server", "192.168.0.5"), (4, "Pixel-9", "192.168.0.118"),
           (5, "Work-laptop", "192.168.0.101"), (3, "C210", "192.168.1.21"), (6, "Living-room-TV", "192.168.1.60"),
@@ -249,6 +259,13 @@ class Router(http.server.BaseHTTPRequestHandler):
         key, hidden = HIDDEN.get(page, ("key", set()))
         if key not in params and method != "delete":
             return self.reply({"error_code": "15101"})
+        place = None
+        if "access_ctl" in page and "new" in params:
+            # This form also sends a position and two fixed values that its list doesn't remember.
+            place = params["new"].pop("position")
+            if params["new"].pop("flag") != "1" or not isinstance(params["new"]["states"], list):
+                return self.reply({"error_code": "15101"})
+            params["new"]["zone"] = [params["new"]["zone"]]
         if hidden & set(params.get("new", {})):
             return self.reply({"error_code": "15102"})
         if method == "add" and params["old"] == "add":
@@ -267,12 +284,14 @@ class Router(http.server.BaseHTTPRequestHandler):
             if "qos" in page and entry["source_type"] == "ip_group" and entry["ip_group"] not in [
                     g["name"] for g in GRIDS["admin/ipgroup?form=ipgroup_reservation"]]:
                 return self.reply({"error_code": "15101"})
-            grid.insert(params["index"], entry)
+            grid.insert(int(place) - 1 if place else params["index"], entry)
         elif method == "set" and params["old"] == {k: v for k, v in grid[params["index"]].items() if k not in hidden}:
             new = dict(params["new"])
             for name in ("ipRangePool", "interface"):  # some pages send lists as text
                 if name == "ipRangePool" and name in new:
                     new[name] = json.loads(new[name])
+            if isinstance(new.get("rule_scope"), str):
+                new["rule_scope"] = [new["rule_scope"]]
             grid[params["index"]].update(new)
             if "vpn_server" in page:
                 GRIDS["admin/wireguard?form=wireguard"][0]["status"] = new["status"]

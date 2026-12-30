@@ -55,6 +55,11 @@ enum class Grid(
     ),
     Addresses("admin/ipgroup", "ipscope_reservation", "key", "flag name type scope scope_mask comment"),
     Groups("admin/ipgroup", "ipgroup_reservation", "key", "flag name rule_scope comment"),
+    Rules(
+        "admin/access_ctl", "acl_inner", "key",
+        "name policy service iptype zone is_src dst_domain is_dst src dest srcIf destIf ssid_src ssid_dest time user t_label states " +
+            "src_country src_country_group dst_country dst_country_group",
+    ),
     Backups("admin/balance", "line_backup", "key", "master_iface slave_iface mode timeobj state t_master_label t_slave_label"),
     Restarts(
         "admin/reboot_schedule", "reboot_schedule", "id",
@@ -172,8 +177,25 @@ object Change {
         "flag" to "user", "name" to name, "type" to "range", "scope_start" to ip, "scope_end" to ip, "scope" to "$ip-$ip", "comment" to "",
     )
 
-    fun group(name: String, address: String) =
-        JsonObject(emptyMap()).with("flag" to "user", "name" to name, "rule_scope" to address, "comment" to "")
+    fun group(name: String, addresses: List<String>, old: AddressGroup? = null) = JsonObject(
+        JsonObject(emptyMap()).with("flag" to "user", "name" to name, "comment" to old?.raw?.text("comment").orEmpty()) +
+            ("rule_scope" to oneOrMany(addresses)),
+    )
+
+    /** A firewall rule. [position] counts from 1, and null leaves it where it is, or last when it's new. */
+    fun rule(old: Rule?, name: String, block: Boolean, zone: String, from: Side, to: Side, service: String, position: Int?): JsonObject {
+        val states = listOf("new", "established", "related") + if (block) listOf("invalid") else emptyList()
+        val sameKind = old != null && old.block == block
+        return JsonObject(
+            JsonObject(emptyMap()).with(
+                "name" to name, "policy" to if (block) "DROP" else "ACCEPT", "service" to service, "iptype" to "ipv4", "zone" to zone,
+                "is_src" to from.kind, "src" to if (from.network) "" else from.value, "srcIf" to if (from.network) from.value else "",
+                "is_dst" to to.kind, "dest" to if (to.network) "" else to.value, "destIf" to if (to.network) to.value else "",
+                "src_country" to "", "src_country_group" to "", "dst_country" to "", "dst_country_group" to "", "dst_domain" to "",
+                "time" to (old?.raw?.text("time")?.ifEmpty { null } ?: "Any"), "position" to position?.toString().orEmpty(), "flag" to "1", "user" to "1",
+            ) + ("states" to if (sameKind) oneOrMany(old!!.raw.list("states")) else oneOrMany(states)),
+        )
+    }
 
     fun balance(on: Boolean, steady: Boolean, shares: List<Share>, weights: List<String>): JsonObject {
         val base = JsonObject(emptyMap()).with("global_state" to if (on) "on" else "off", "special_state" to if (steady) "on" else "off")

@@ -46,18 +46,14 @@ private fun power(value: Double?) = if (value == null) "--" else "%.2f dBm".form
 
 /** What Home adds to a connection's row. Empty unless an ONT is set up for it. */
 fun UiState.fibreLine(wan: String): String {
-    val ont = onts[wan]?.takeIf { ontOn } ?: return ""
-    return "\n" + when {
-        ont.problem != null -> "Fibre: can't read the ONT"
-        ont.reading != null -> "RX ${power(ont.reading.rx)}"
-        else -> "Reading the ONT"
-    }
+    val ont = ontOf(wan) ?: return ""
+    return if (ont.problem != null) "\nCan't read the ONT" else "\nRX ${power(ont.reading?.rx)}"
 }
 
 /** A label for Home, only when the signal needs attention. */
 @Composable
 fun FibreWarning(state: UiState, wan: String) {
-    val ont = state.onts[wan]?.takeIf { state.ontOn && it.problem == null } ?: return
+    val ont = state.ontOf(wan)?.takeIf { it.problem == null } ?: return
     ont.reading?.signal?.takeIf { it != Signal.Good }?.let { SignalPill(it) }
 }
 
@@ -66,10 +62,10 @@ private fun SignalPill(signal: Signal) = Pill(signal.label, signal == Signal.Goo
 
 @Composable
 fun OntCard(wan: String, state: UiState, model: MainViewModel) {
-    val ont = state.onts[wan]?.takeIf { state.ontOn } ?: return
+    val ont = state.ontOf(wan) ?: return
     val r = ont.reading
     Section(
-        "${state.wanName(wan)} fibre", Modifier.padding(bottom = 12.dp), note = "ONT at ${ont.setup.host}",
+        "${state.wanName(wan)} ONT", Modifier.padding(bottom = 12.dp), note = "ONT at ${ont.setup.host}",
         action = { if (ont.busy) LoadingIndicator(Modifier.size(36.dp)) else if (r != null && ont.problem == null) SignalPill(r.signal) },
     ) {
         ont.problem?.let { problem ->

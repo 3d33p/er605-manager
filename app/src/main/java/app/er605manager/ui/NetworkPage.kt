@@ -45,6 +45,7 @@ import app.er605manager.core.*
 @Composable
 fun NetworkPage(state: UiState, model: MainViewModel) {
     var editing by remember { mutableStateOf<Dhcp?>(null) }
+    var naming by remember { mutableStateOf<Wan?>(null) }
     val networks = state.dhcp
     PageList(state, model) {
         if (networks == null) {
@@ -65,9 +66,17 @@ fun NetworkPage(state: UiState, model: MainViewModel) {
                 }
             }
         }
-        item { GroupTitle("Internet connections (view only)") }
+        item { GroupTitle("Internet connections") }
         items(state.home?.wans.orEmpty()) { w ->
-            Section(w.label, Modifier.padding(bottom = 12.dp), note = w.type, action = { Pill(if (w.online) "Online" else "Down", w.online) }) {
+            Section(
+                w.label, Modifier.padding(bottom = 12.dp), note = listOfNotNull(w.routerLabel.takeIf { it != w.label }, w.type).joinToString("  ·  "),
+                action = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Pill(if (w.online) "Online" else "Down", w.online)
+                        FilledTonalIconButton({ naming = w }) { AppIcon(R.drawable.ic_edit, "Rename ${w.label}") }
+                    }
+                },
+            ) {
                 Detail("Address", w.ip)
                 Detail("Subnet mask", w.mask)
                 Detail("Gateway", w.gateway)
@@ -78,6 +87,27 @@ fun NetworkPage(state: UiState, model: MainViewModel) {
         }
     }
     editing?.let { DhcpSheet(it, state, model) { editing = null } }
+    naming?.let { WanSheet(it, state, model) { naming = null } }
+}
+
+@Composable
+private fun WanSheet(wan: Wan, state: UiState, model: MainViewModel, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(wan.label) }
+    val taken = state.home?.wans.orEmpty().any { it.id != wan.id && name.trim() in listOf(it.label, it.routerLabel) }
+    EditSheet(
+        "Rename ${wan.label}", "Such as your provider's name. The connection's settings can only be changed on the router's web page.", saving = false,
+        canSave = !taken && name.trim() != wan.label,
+        onSave = {
+            model.renameWan(wan, name)
+            onClose()
+        },
+        onClose = onClose,
+    ) {
+        Field(
+            "Name", name, { if (it.length <= 24) name = it }, error = if (taken) "Another connection has this name" else null,
+            hint = "Only in this app. Leave empty to use the router's name, ${wan.routerLabel}",
+        )
+    }
 }
 
 @Composable

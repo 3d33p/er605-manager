@@ -41,9 +41,19 @@ class SavedRouter(context: Context) {
 
     /** The names given to devices in the app, by MAC address. The router never sees this list. */
     var names: Map<String, String>
-        get() = runCatching { Json.parseToJsonElement(prefs.getString("names", null) ?: "{}").asObject() }.getOrNull()
-            ?.let { o -> o.keys.associateWith { o.text(it) } }.orEmpty()
-        set(value) = prefs.edit { putString("names", JsonObject(value.mapValues { JsonPrimitive(it.value) }).toString()) }
+        get() = texts("names")
+        set(value) = saveTexts("names", value)
+
+    /** The same for internet connections, by the router's id, such as WAN1. */
+    var wanNames: Map<String, String>
+        get() = texts("wan_names")
+        set(value) = saveTexts("wan_names", value)
+
+    private fun texts(key: String) = runCatching { Json.parseToJsonElement(prefs.getString(key, null) ?: "{}").asObject() }.getOrNull()
+        ?.let { o -> o.keys.associateWith { o.text(it) } }.orEmpty()
+
+    private fun saveTexts(key: String, value: Map<String, String>) =
+        prefs.edit { putString(key, JsonObject(value.mapValues { JsonPrimitive(it.value) }).toString()) }
 
     var ontOn: Boolean
         get() = prefs.getBoolean("ont_on", false)

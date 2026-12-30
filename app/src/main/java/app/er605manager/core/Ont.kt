@@ -83,7 +83,7 @@ data class OntReading(
 fun dbm(raw: Int): Double? = if (raw <= 1) null else 10 * log10(raw / 10_000.0)
 
 sealed class OntException(message: String) : IOException(message) {
-    class Unreachable(host: String) : OntException("Can't reach $host from this network.")
+    class Unreachable(host: String) : OntException("Can't be reached from here right now, so it's hidden until it can. A firewall rule on the router can block it too.")
     class Unknown : OntException("This address doesn't answer like a TP-Link XZ000-G7, so the password wasn't sent.")
     class Refused : OntException("The ONT refused this password. Set it again in Settings.")
     class Locked : OntException("The ONT has locked sign-in after too many wrong passwords. It opens again after 10 minutes.")
@@ -108,6 +108,8 @@ class OntClient(address: String) {
     fun read(password: String, takeOver: Boolean): OntReading {
         val page = try {
             request("GET", "/")
+        } catch (e: OntException) {
+            throw e
         } catch (_: IOException) {
             throw OntException.Unreachable(host)
         }
@@ -187,7 +189,7 @@ class OntClient(address: String) {
             copy(input, out, size)
             line(input)
         } else copy(input, out, length ?: MOST)
-        if (status != "200") throw IOException("HTTP $status")
+        if (status != "200") throw OntException.Unexpected("HTTP $status")
         out.toString("UTF-8")
     }
 
