@@ -306,6 +306,25 @@ class CoreTest {
             risky("LAN", "Any"), risky("VNET", "X"), risky("VNET", "Me", false), risky("VNET", "Me_REV")))
     }
 
+    @Test fun wholeNetworkGroupsAreReadOnly() {
+        val none = JsonObject(emptyMap())
+        val scopes = mapOf("Mask" to "192.168.1.0/24", "Long" to "192.168.1.0/255.255.255.0", "Most" to "192.168.1.2-192.168.1.254", "Few" to "192.168.1.10-192.168.1.20",
+            "One" to "192.168.1.9-192.168.1.9", "Onts" to "192.168.10.1-192.168.11.1", "Odd" to "")
+        val lans = listOf(Lan("LAN1", "LAN", "192.168.0.1", "255.255.255.0"), Lan("LAN2", "IoT", "192.168.1.1", "255.255.255.0"))
+        val state = UiState(
+            home = Home(emptyList(), lans, 0, 0, emptyList(), 0, emptyList()),
+            firewall = Firewall(emptyList(), emptyList(), scopes.entries.mapIndexed { i, (name, scope) -> Address(none, i, name, scope) }, emptyList()),
+        )
+        fun locked(name: String, vararg members: String, system: Boolean = false) = state.readOnly(AddressGroup(none, 0, name, members.toList(), system))
+        for (whole in listOf("Mask", "Long", "Most")) assertTrue(whole, locked("G", whole))
+        for (part in listOf("Few", "One", "Onts", "Odd")) assertFalse(part, locked("G", part))
+        assertTrue(locked("IPGROUP_IOT", "Odd"))
+        assertFalse(locked("IPGROUP_IOT", "One"))
+        assertFalse(locked("IPGROUP_ADMIN", "One", "Mask"))
+        assertTrue(locked("G", "One", system = true))
+        assertFalse(locked("G"))
+    }
+
     @Test fun wanNamesShowEverywhere() {
         val wans = listOf("WAN1" to "WAN1", "WAN2" to "WAN/LAN2", "WAN3" to "WAN/LAN3")
             .map { (id, label) -> Wan(id, label, true, true, "", "", "", "", emptyList(), "") }

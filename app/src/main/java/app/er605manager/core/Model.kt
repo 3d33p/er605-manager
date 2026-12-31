@@ -118,6 +118,20 @@ data class Rule(
 data class Address(override val raw: JsonObject, override val index: Int, val name: String, val scope: String) : Entry {
     /** Set when it's just one device. */
     val ip get() = scope.removeSuffix("/32").split("-").distinct().singleOrNull()?.takeIf { ipNumber(it) != null }
+
+    /** Whether it takes in most of [lan], so it stands for the network and not for chosen devices. */
+    fun covers(lan: Lan): Boolean {
+        val mask = ipNumber(lan.mask) ?: return false
+        val first = (ipNumber(lan.ip) ?: return false) and mask
+        val size = 0x1_0000_0000L - mask
+        val (from, to) = if ('/' in scope) {
+            val bits = scope.substringAfter('/')
+            val own = bits.toIntOrNull()?.takeIf { it in 0..32 }?.let { 0x1_0000_0000L - (1L shl (32 - it)) } ?: ipNumber(bits) ?: return false
+            val start = (ipNumber(scope.substringBefore('/')) ?: return false) and own
+            start to start + 0xFFFF_FFFFL - own
+        } else (ipNumber(scope.substringBefore('-')) ?: return false) to (ipNumber(scope.substringAfter('-')) ?: return false)
+        return minOf(to, first + size - 1) - maxOf(from, first) + 1 > size / 2
+    }
 }
 
 data class AddressGroup(

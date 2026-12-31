@@ -57,7 +57,7 @@ fun FirewallPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClo
         if (firewall.rules.isEmpty()) item { Section("No rules", note = "Everything is allowed between your networks and out to the internet.") {} }
         itemsIndexed(firewall.rules) { i, r ->
             ListRow(
-                r.name, "${state.sideName(r.from)}  →  ${state.sideName(r.to)}\n${r.zones.joinToString(transform = state::zoneName)}" + if (r.service == "ALL") "" else "  ·  ${r.service}",
+                r.name, "${state.sideName(r.from)}  →  ${state.sideName(r.to)}\n${r.zones.joinToString(transform = state::zoneName)}" + (if (r.service == "ALL") "" else "  ·  ${r.service}") + if (r.own) "" else "  ·  Read only",
                 groupShape(i, firewall.rules.size), if (r.block) R.drawable.ic_block else R.drawable.ic_check, Modifier.padding(bottom = 2.dp),
                 highlighted = !r.block, onClick = if (r.own) ({ rule = r }) else null,
             ) { Pill(if (r.block) "Block" else "Allow", !r.block) }
@@ -65,10 +65,11 @@ fun FirewallPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClo
         val groups = firewall.groups.filter { !it.name.startsWith(LIMIT) }
         item { GroupTitle("Address groups") }
         itemsIndexed(groups) { i, g ->
+            val locked = state.readOnly(g)
             ListRow(
                 g.name, g.members.joinToString { state.addressName(it) }.ifEmpty { "Empty" }, groupShape(i, groups.size), R.drawable.ic_devices,
-                Modifier.padding(bottom = 2.dp), onClick = if (g.system) null else ({ group = g }),
-            )
+                Modifier.padding(bottom = 2.dp), onClick = if (locked) null else ({ group = g }),
+            ) { if (locked) Pill("Read only", false) }
         }
         item {
             FilledTonalButton({ newGroup = true }, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 52.dp), enabled = state.canEdit && !state.saving) { Text("New group") }

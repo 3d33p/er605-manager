@@ -185,6 +185,11 @@ class EndToEndTest {
         ui.onNodeWithContentDescription("Back").performClick()
         press("Firewall")
         wait("Everyone except IPGROUP_ADMIN  →  IPGROUP_ONT")
+        for (name in listOf("IPGROUP_ANY", "IPGROUP_IOT")) {
+            ui.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(name))
+            ui.onNode(hasText(name) and hasClickAction()).assertDoesNotExist()
+        }
+        ui.onAllNodesWithText("Read only").assertCountEquals(2)
         shot("firewall")
         press("IPGROUP_ADMIN")
         wait("Used by ONT_Access_Control")

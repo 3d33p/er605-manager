@@ -126,6 +126,15 @@ data class UiState(
         return if (side.except) "Everyone except ${name.replaceFirstChar { if (side.base == "Me") it.lowercase() else it.toString() }}" else name
     }
 
+    /** The router's own groups, and any that stand for a whole local network. */
+    fun readOnly(group: AddressGroup): Boolean {
+        val members = group.members.map { name -> firewall?.addresses?.find { it.name == name } }
+        return group.system || home?.lans.orEmpty().any { lan ->
+            members.isNotEmpty() && members.all { it != null && it.ip == null } &&
+                (group.name.equals("IPGROUP_${lan.label}", ignoreCase = true) || members.any { it!!.covers(lan) })
+        }
+    }
+
     fun zoneName(zone: String) = when (zone) {
         "LAN" -> "Local to internet"
         "VNET" -> "Between local networks"
