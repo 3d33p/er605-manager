@@ -51,6 +51,7 @@ data class Device(
     val listed: Blocked? = null,
     /** What the router calls it, when [name] was given in the app. */
     val routerName: String? = null,
+    val leaseSeconds: Long? = null,
 )
 
 data class Dhcp(
@@ -252,7 +253,7 @@ object Parse {
             Device(
                 name = saved?.note?.ifEmpty { null } ?: unescapeNote(o.text("name")).ifEmpty { UNNAMED },
                 ip = o.text("ipaddr"), mac = mac, lan = lans.find { inSubnet(o.text("ipaddr"), it.ip, it.mask) },
-                leaseLeft = shortLease(o.text("leasetime")), reservation = saved,
+                leaseLeft = shortLease(o.text("leasetime")), reservation = saved, leaseSeconds = leaseSeconds(o.text("leasetime")),
             )
         }
         val seen = leased.mapTo(HashSet()) { it.mac }
@@ -525,9 +526,11 @@ private fun List<Int>.averageInt() = if (isEmpty()) 0 else average().toInt()
 
 /** `18:21:18` becomes `18 h 21 min`. */
 fun shortLease(value: String): String? {
-    val (h, m) = value.split(":").mapNotNull { it.toIntOrNull() }.takeIf { it.size == 3 } ?: return value.ifEmpty { null }
-    return duration(h * 3600L + m * 60L)
+    return duration((leaseSeconds(value) ?: return value.ifEmpty { null }) / 60 * 60)
 }
+
+fun leaseSeconds(value: String): Long? =
+    value.split(":").mapNotNull { it.trim().toLongOrNull() }.takeIf { it.size == 3 }?.let { (h, m, s) -> h * 3600 + m * 60 + s }
 
 fun duration(seconds: Long): String {
     val d = seconds / 86400

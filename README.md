@@ -20,7 +20,8 @@ These were taken with the pretend router, so the devices and addresses are made 
 
 **Devices**
 - See who has an address, and search by name, IP or MAC address.
-- Give a device a name and one of 36 icons. Both stay in the app and follow the MAC address.
+- Give a device a name and one of 36 icons. Both follow the MAC address and stay in the app, but a reserved device's name is saved on the router too, with spaces and special characters turned into `_`.
+- See when a device joined or last renewed its address, how long the lease has left, and the network's lease time.
 - Reserve an address, or block a device.
 
 **Network**

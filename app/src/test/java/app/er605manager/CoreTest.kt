@@ -150,6 +150,21 @@ class CoreTest {
         assertEquals(json("""{"name":"r","status":"on","timing_type":"3","day_of_month":"14","day_of_week":"","hour":"4","minute":"0"}"""), Change.restart(null, "r", Every.Month, 14, 4, 0))
     }
 
+    @Test fun namesAndLeasesForTheRouter() {
+        assertEquals(listOf("Front_door", "Pi-NAS", "TV_2_nd", "Device", ""), listOf("Front door ₹", "Pi-NAS", " TV (2)nd ", "टीवी", " ").map(::routerNote))
+        val old = Parse.reservations(json("""[{"id":"7","mac":"02-00-00-00-00-01","ip":"192.168.0.9","note":"Plug","enable":"off","bind":"1"}]"""))[0]
+        val sent = Grid.Reservations.change(old, json("""{"note":"Lamp"}""") as JsonObject)["params"].asObject()["new"].asObject()
+        assertEquals("Lamp off 1 192.168.0.9", listOf("note", "enable", "bind", "ip").joinToString(" ") { sent.text(it) })
+
+        val lan = Lan("LAN1", "LAN", "192.168.0.1", "255.255.255.0")
+        val devices = Parse.devices(json("""[{"macaddr":"02-00-00-00-00-01","ipaddr":"192.168.0.9","leasetime":"15:0:35"},
+            {"macaddr":"02-00-00-00-00-02","ipaddr":"192.168.0.8","leasetime":"25:0:0"},{"macaddr":"02-00-00-00-00-03","ipaddr":"192.168.0.7","leasetime":"Permanent"}]"""), emptyList(), listOf(lan))
+        val state = UiState(devicesAt = 100_000_000, dhcp = Parse.dhcp(json("""[{"name":"LAN","ipaddr":"192.168.0.1","leasetime":"1440"}]""")))
+        assertEquals(mapOf("9" to 100_000_000L - (9 * 3600 - 35) * 1000L, "8" to null, "7" to null), devices.associate { it.ip.last().toString() to state.leaseBegan(it) })
+        assertEquals("15 h", devices.first { it.ip.endsWith("9") }.leaseLeft)
+        assertEquals(1440L, state.leaseMinutes(devices[0]))
+    }
+
     @Test fun speedsConvertBothWays() {
         assertEquals(2500, kbps("2.5"))
         assertEquals("2.5", mbps(2500))

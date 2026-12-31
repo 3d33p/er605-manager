@@ -229,6 +229,12 @@ fun blockName(device: String, taken: Collection<String>): String {
     return generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base}_$it" }.first { it !in taken }
 }
 
+/** How the app's name for a device is written on the router: letters, digits, - and _ only. */
+fun routerNote(name: String): String {
+    if (name.isBlank()) return ""
+    return name.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').take(50).ifEmpty { "Device" }
+}
+
 /** Comments use JavaScript's old `escape()` format, such as `Tapo%20C210` or `%u20B9`. */
 fun escapeNote(text: String): String = buildString {
     for (c in text) when {

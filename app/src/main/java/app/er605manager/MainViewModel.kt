@@ -89,6 +89,8 @@ data class UiState(
     val lockOn: Boolean = false,
     val locked: Boolean = false,
     val reservations: List<Reservation> = emptyList(),
+    /** When [devices] was read, by this phone's clock. */
+    val devicesAt: Long = 0,
     val forwards: List<Forward>? = null,
     val dhcp: List<Dhcp>? = null,
     val tunnels: List<Tunnel>? = null,
@@ -169,6 +171,15 @@ data class UiState(
         val reserved = reservations.find { it.ip == ip }
         val name = if (reserved != null) names[reserved.mac] ?: reserved.note else named.orEmpty().find { it.ip == ip }?.name
         return name?.takeIf { it.isNotEmpty() && it != UNNAMED }
+    }
+
+    /** Minutes that addresses on a device's network last. */
+    fun leaseMinutes(device: Device) = dhcp.orEmpty().find { it.ip == device.lan?.ip }?.leaseMinutes?.toLongOrNull()?.takeIf { it > 0 }
+
+    /** When the current lease began, in milliseconds. Unknown if the network's lease time was shortened since. */
+    fun leaseBegan(device: Device): Long? {
+        val gone = (leaseMinutes(device) ?: return null) * 60 - (device.leaseSeconds ?: return null)
+        return if (gone < 0) null else devicesAt - gone * 1000
     }
 
     fun macOf(limit: SpeedLimit) = limit.target.takeIf { it.startsWith(LIMIT) }?.removePrefix(LIMIT)?.replace('_', '.')
@@ -472,7 +483,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val router = client ?: return
         when (target) {
             Page.Home -> readHome(router).let { home -> _state.update { it.copy(home = home) } }
-            Page.Devices, Page.Blocked -> loadDevices(router)
+            Page.Devices, Page.Blocked -> {
+                val dhcp = Parse.dhcp(router.read("admin/dhcps", "lan"))
+                loadDevices(router)
+                _state.update { it.copy(dhcp = dhcp) }
+            }
             Page.More, Page.Firmware, Page.Backup, Page.Settings -> Unit
             Page.Usage -> {
                 val limits = readLimits(router)
@@ -537,7 +552,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             router.readIfPresent("admin/mac_filter", "mode"), router.readIfPresent("admin/mac_filter", "black_list"),
         )
         val devices = Parse.devices(router.read("admin/dhcps", "client"), reservations, _state.value.home?.lans.orEmpty())
-        _state.update { it.copy(devices = Parse.withBlocks(devices, blocking), reservations = reservations, blocking = blocking) }
+        val now = System.currentTimeMillis()
+        _state.update { it.copy(devicesAt = now, devices = Parse.withBlocks(devices, blocking), reservations = reservations, blocking = blocking) }
     }
 
     /** Sends one change, then reads the page back so the screen shows what the router really kept. */
@@ -595,6 +611,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val grid = Grid.Reservations
             router.send(grid, if (old == null) grid.add(_state.value.reservations.size, new) else grid.edit(old, new))
         }
+
+    /** Changes only what the router calls a reserved device. */
+    fun saveNote(old: Reservation, note: String, onDone: () -> Unit) = change("Saved on the router as $note", onDone) {
+        it.send(Grid.Reservations, Grid.Reservations.change(old, JsonObject(emptyMap()).with("note" to escapeNote(note))))
+    }
 
     fun unreserve(entry: Reservation, onDone: () -> Unit) =
         change("Reservation removed", onDone) { it.send(Grid.Reservations, Grid.Reservations.delete(entry)) }

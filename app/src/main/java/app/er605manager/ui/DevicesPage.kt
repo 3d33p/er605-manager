@@ -96,6 +96,9 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
     var name by remember { mutableStateOf(device.name.takeIf { it != UNNAMED }.orEmpty()) }
     var ip by remember { mutableStateOf(old?.ip ?: device.ip) }
     val renamed = name.trim() != device.name.takeIf { it != UNNAMED }.orEmpty()
+    // The router only keeps names for reserved devices, and one from the app has to be written its way.
+    val note = routerNote(name)
+    val writes = old != null && lan != null && note.isNotEmpty() && note != old.note && name.trim() != old.note && (renamed || device.routerName != null)
     val taken = state.reservations.any { it.ip == ip && it.mac != device.mac }
     val error = when {
         lan == null -> "This address isn't on a known network"
@@ -106,18 +109,28 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
         device.name,
         if (lan == null) null else if (old == null) "Reserve an address so this device always gets the same one." else "This device always gets the address below.".takeIf { lan != null },
         state.saving, saveLabel = if (lan != null && old == null) "Reserve" else "Save",
-        canSave = if (lan == null) renamed else if (old == null) error == null && state.canEdit else (renamed || ip != old.ip) && (ip == old.ip || error == null && state.canEdit),
+        canSave = if (lan == null) renamed else if (old == null) error == null && state.canEdit else (renamed || writes || ip != old.ip) && (ip == old.ip || error == null) && (state.canEdit || ip == old.ip && !writes),
         onSave = {
             if (renamed) model.rename(device, name)
-            // The router's own note stays as it is. A new reservation starts with the name shown here.
-            if (lan != null && ip != old?.ip) model.reserve(old, device.mac, ip, old?.note ?: name, lan.id, onClose) else onClose()
+            when {
+                lan != null && ip != old?.ip -> model.reserve(old, device.mac, ip, if (old == null || writes) note else old.note, lan.id, onClose)
+                old != null && writes -> model.saveNote(old, note, onClose)
+                else -> onClose()
+            }
         },
         onClose = onClose,
         deleteLabel = if (old != null) "Unreserve" else null, onDelete = { old?.let { model.unreserve(it, onClose) } },
     ) {
         Field(
             "Name", name, { if (it.length <= 50) name = it },
-            hint = if (device.routerName != null) "Only in this app. Leave empty to use the router's name, ${device.routerName}" else "Only in this app",
+            hint = when {
+                writes -> "Save also names it $note on the router"
+                old != null && device.routerName != null -> "The router calls it ${old.note.ifEmpty { "nothing yet" }}. Leave empty to use the router's name"
+                old != null -> "Saved in this app and on the router"
+                renamed && lan != null && note.isNotEmpty() -> "Reserve also names it $note on the router. Save name keeps it in this app"
+                device.routerName != null -> "Only in this app. Leave empty to use the router's name, ${device.routerName}"
+                else -> "Only in this app until you reserve an address"
+            },
         )
         IconPicker(device, state, model)
         if (isPrivateMac(device.mac)) Text(
@@ -134,8 +147,10 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
         Detail("MAC address", device.mac.replace('-', ':'))
         BlockControl(device, state, model, onClose)
         if (lan == null) return@EditSheet
-        Detail("Network", lan?.label.orEmpty())
+        Detail("Network", lan.label)
+        state.leaseBegan(device)?.let { Detail("Joined or renewed", moment(it)) }
         Detail("Lease ends in", device.leaseLeft.orEmpty())
+        state.leaseMinutes(device)?.let { Detail("Lease time on ${lan.label}", duration(it * 60)) }
         Field("Reserved address", ip, { ip = it }, keyboard = KeyboardType.Decimal, error = error, hint = "The device switches over when it reconnects")
     }
 }
@@ -173,4 +188,16 @@ private fun BlockControl(device: Device, state: UiState, model: MainViewModel, o
         ask = false
         if (it) model.block(device, onClose)
     }
+}
+
+/** `2:05 PM` today, and with the date on any other day. */
+@Composable
+private fun moment(time: Long): String {
+    val today = android.text.format.DateUtils.isToday(time)
+    val clock = android.text.format.DateUtils.formatDateTime(
+        androidx.compose.ui.platform.LocalContext.current, time,
+        android.text.format.DateUtils.FORMAT_SHOW_TIME or
+            if (today) 0 else android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_ABBREV_MONTH,
+    )
+    return if (today) "Today, $clock" else clock
 }

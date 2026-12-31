@@ -133,7 +133,7 @@ def fixed():
         "admin/switch?form=state": [{"port": str(i), "state": "connected" if i < 5 else "disconnected",
                                      "speed": {1: "1000M", 4: "100M"}.get(i, "1000M") if i < 5 else "---"} for i in range(1, 6)],
         "admin/time?form=settings": {"run": int(time.time() - BOOT)},
-        "admin/dhcps?form=client": [{"macaddr": mac(n), "name": name, "ipaddr": ip, "leasetime": "%d:21:35" % n,
+        "admin/dhcps?form=client": [{"macaddr": mac(n), "name": name, "ipaddr": ip, "leasetime": "%d:21:35" % (n % 2 if ip.startswith("192.168.1.") else n),
                                      "interface": "lan"} for n, name, ip in LEASES],
     }
 
