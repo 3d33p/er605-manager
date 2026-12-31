@@ -28,7 +28,7 @@ enum class Phase { SignIn, Connecting, Ready, Lost, Restarting, Updating }
 /** Pages with [tab] are in the bottom bar. Settings opens from the top bar, and the others from More. */
 enum class Page(val tab: Boolean = true) {
     Home, Devices, Network, Vpn, More,
-    Ports(false), Blocked(false), Firmware(false), Backup(false), Restarts(false), Limits(false), Balance(false), Upnp(false), Firewall(false), Settings(false),
+    Ports(false), Blocked(false), Firmware(false), Backup(false), Restarts(false), Usage(false), Limits(false), Balance(false), Upnp(false), Firewall(false), Settings(false),
 }
 
 /** Asks before the password is first sent to a router, or when its certificate has changed. */
@@ -96,6 +96,8 @@ data class UiState(
     val servers: List<VpnServer> = emptyList(),
     val ddns: List<Ddns> = emptyList(),
     val limits: Limits? = null,
+    val counting: Counting? = null,
+    val usage: List<Usage> = emptyList(),
     val balance: Balance? = null,
     val upnp: Upnp? = null,
     val firewall: Firewall? = null,
@@ -104,6 +106,12 @@ data class UiState(
     val onts: Map<String, OntState> = emptyMap(),
 ) {
     val canEdit get() = phase == Phase.Ready
+
+    /** Counting everything. Without a limit on a network, most of its traffic takes a shortcut past the counters. */
+    val usageOn get() = counting?.on == true && limits?.let { it.on && !it.waits && it.uncovered(home?.lans.orEmpty()).isEmpty() } == true
+
+    /** Left over from a change that didn't finish, or set up on the web page. */
+    val usagePartly get() = !usageOn && (counting?.on == true || limits?.forUsage.orEmpty().isNotEmpty())
 
     fun wanName(id: String) = home?.wans?.find { it.id == id }?.label ?: id
 
@@ -379,8 +387,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (page != Page.Home) load(page)
                 while (isActive) {
                     readOnts()
-                    delay(5_000)
+                    delay(if (page == Page.Usage) 3_000 else 5_000)
                     val router = client ?: break
+                    if (page == Page.Usage && !_state.value.saving && _state.value.counting?.on == true) readUsage(router)
                     if (page == Page.Home && !_state.value.saving) {
                         val home = readHome(router)
                         _state.update { it.copy(home = home) }
@@ -465,8 +474,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Page.Home -> readHome(router).let { home -> _state.update { it.copy(home = home) } }
             Page.Devices, Page.Blocked -> loadDevices(router)
             Page.More, Page.Firmware, Page.Backup, Page.Settings -> Unit
+            Page.Usage -> {
+                val limits = readLimits(router)
+                val counting = Parse.counting(router.read("admin/ipstats", "setting"))
+                loadDevices(router)
+                _state.update { it.copy(limits = limits, counting = counting, usage = if (counting.on) it.usage else emptyList()) }
+                if (counting.on) readUsage(router)
+            }
             Page.Limits -> {
-                val limits = Parse.limits(router.read("admin/qos", "global"), router.read("admin/qos", "rule"))
+                val limits = readLimits(router)
                 loadDevices(router)
                 _state.update { it.copy(limits = limits) }
             }
@@ -506,6 +522,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(tunnels = tunnels, peers = peers, ddns = ddns, servers = tunnels.mapNotNull { t -> t.server }) }
             }
         }
+    }
+
+    private suspend fun readLimits(router: RouterClient) = Parse.limits(router.read("admin/qos", "global"), router.read("admin/qos", "rule"))
+
+    private suspend fun readUsage(router: RouterClient) {
+        val usage = Parse.usage(router.read("admin/ipstats", "list"), _state.value.home?.lans.orEmpty())
+        _state.update { it.copy(usage = usage) }
     }
 
     private suspend fun loadDevices(router: RouterClient) {
@@ -647,10 +670,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setUsage(on: Boolean) = change(if (on) "Monitoring is on" else "Monitoring is off") { router ->
+        if (!on) return@change stopUsage(router)
+        val lans = _state.value.home?.lans.orEmpty()
+        val (ip, mask) = rangeOf(lans) ?: throw RouterException.NotKept("The app couldn't read your networks. Pull down on Home and try again.")
+        val limits = readLimits(router)
+        // Monitoring needs the main switch, and that would bring these into force too.
+        if (!limits.on && limits.own.any { it.enabled }) throw RouterException.NotKept(
+            "You have saved speed limits that are switched off, and monitoring would turn them on. Turn each one off or delete it in Speed limits first.",
+        )
+        if (limits.on && limits.waits) throw RouterException.NotKept(
+            "Your speed limits only start when a connection is busy. Turn that option off on the router's web page first.",
+        )
+        try {
+            addUsageLimits(router, restore = !limits.on)
+            if (!limits.on) sendLimits(router, true, limits)
+            router.saveForm("admin/ipstats", "setting", JsonObject(emptyMap()).with("status" to "on", "ip" to ip, "mask" to mask))
+        } catch (e: RouterException.Rejected) {
+            runCatching { stopUsage(router) }
+            throw e
+        }
+    }
+
+    private suspend fun stopUsage(router: RouterClient) {
+        val counting = Parse.counting(router.read("admin/ipstats", "setting"))
+        if (counting.on) router.saveForm(
+            "admin/ipstats", "setting", JsonObject(emptyMap()).with("status" to "off", "ip" to counting.ip, "mask" to counting.mask),
+        )
+        val restore = removeUsageLimits(router)
+        // With no limits left, leaving them switched on would only keep the processor busy.
+        val limits = readLimits(router)
+        if (limits.on && (restore || limits.own.isEmpty())) sendLimits(router, false, limits)
+    }
+
+    /** One very high limit for each network that has none, so the router's processor sees and counts its traffic. */
+    private suspend fun addUsageLimits(router: RouterClient, restore: Boolean) {
+        val limits = readLimits(router)
+        val names = limits.list.map { it.name }.toMutableList()
+        for (lan in limits.uncovered(_state.value.home?.lans.orEmpty())) {
+            val name = USAGE + blockName(lan.label, names.map { it.removePrefix(USAGE) })
+            val note = if (restore) LIMITS_WERE_OFF else "Data usage"
+            router.send(Grid.Limits, Grid.Limits.add(names.size, Change.limit(null, name, note, true, lan.label, USAGE_SPEED, USAGE_SPEED, true)))
+            names += name
+        }
+    }
+
+    /** Returns whether speed limits were off before monitoring began. */
+    private suspend fun removeUsageLimits(router: RouterClient): Boolean {
+        var restore = false
+        // Entries move up when one goes, so the list is read again each time.
+        repeat(64) {
+            val next = readLimits(router).forUsage.lastOrNull() ?: return restore
+            if (next.label == LIMITS_WERE_OFF) restore = true
+            router.send(Grid.Limits, Grid.Limits.delete(next))
+        }
+        throw RouterException.NotKept("The router didn't remove the limits that monitoring added. Check Bandwidth Control on its web page.")
+    }
+
+    /** A network can lose the limit of the person's own that monitoring was relying on. */
+    private suspend fun keepCounting(router: RouterClient) {
+        if (_state.value.limits?.on == true && Parse.counting(router.readIfPresent("admin/ipstats", "setting")).on) addUsageLimits(router, restore = false)
+    }
+
     fun switchLimits(on: Boolean) = change("Speed limits are ${onOff(on)}") { sendLimits(it, on) }
 
-    private suspend fun sendLimits(router: RouterClient, on: Boolean) {
-        val now = _state.value.limits?.global ?: return
+    private suspend fun sendLimits(router: RouterClient, on: Boolean, limits: Limits? = _state.value.limits) {
+        val now = limits?.global ?: return
         router.saveForm("admin/qos", "global", JsonObject(emptyMap()).with(
             "qos_enable" to if (on) "on" else "off",
             "threshold_enable" to if (on && now.on("threshold_enable")) "on" else "off",
@@ -676,6 +761,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun addLimit(router: RouterClient, new: JsonObject) {
         val limits = _state.value.limits ?: return
         router.send(Grid.Limits, Grid.Limits.add(limits.list.size, new))
+        // The first limit that matches may be the one that counts, so the person's own have to come first.
+        if (limits.forUsage.isNotEmpty()) {
+            val restore = limits.forUsage.any { it.label == LIMITS_WERE_OFF } && limits.own.isNotEmpty()
+            removeUsageLimits(router)
+            addUsageLimits(router, restore)
+        }
         // A first limit would otherwise do nothing. With others there, the person may have them off on purpose.
         if (!limits.on && limits.list.isEmpty()) sendLimits(router, true)
     }
@@ -687,10 +778,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleLimit(limit: SpeedLimit, on: Boolean) =
-        change("The limit for ${limit.label} is ${onOff(on)}") { it.send(Grid.Limits, Grid.Limits.switch(limit, "enable", on)) }
+        change("The limit for ${limit.label} is ${onOff(on)}") {
+            it.send(Grid.Limits, Grid.Limits.switch(limit, "enable", on))
+            keepCounting(it)
+        }
 
     fun deleteLimit(limit: SpeedLimit, onDone: () -> Unit) = change("Limit removed", onDone) { router ->
         router.send(Grid.Limits, Grid.Limits.delete(limit))
+        keepCounting(router)
         val shared = _state.value.limits?.list.orEmpty().any { it.index != limit.index && it.target == limit.target }
         if (limit.network || shared || !limit.target.startsWith(LIMIT)) return@change
         // Tidies up what the app made for this device. Something else may use it by now, so a refusal is fine.
@@ -996,3 +1091,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 /** Starts the names of everything the app makes for a speed limit. */
 const val LIMIT = "limit_"
+
+/** Marks the limits Data usage adds when it also had to turn speed limits on. */
+private const val LIMITS_WERE_OFF = "Data usage. Speed limits were off before."

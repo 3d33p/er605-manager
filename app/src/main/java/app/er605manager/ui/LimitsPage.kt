@@ -55,16 +55,21 @@ fun LimitsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClose
         item {
             Section(
                 "Speed limits", Modifier.padding(bottom = 12.dp),
-                note = if (limits.on) "Limits below apply to internet traffic." else "Off. Nothing below is applied.",
-                action = { Switch(limits.on, model::switchLimits, Modifier.semantics { contentDescription = "Speed limits" }, enabled = ready) },
+                note = when {
+                    limits.forUsage.isNotEmpty() -> "Limits below apply to internet traffic. Data usage needs this on, so turn that off first."
+                    limits.on -> "Limits below apply to internet traffic."
+                    else -> "Off. Nothing below is applied."
+                },
+                action = { Switch(limits.on, model::switchLimits, Modifier.semantics { contentDescription = "Speed limits" }, enabled = ready && limits.forUsage.isEmpty()) },
             ) {}
         }
-        if (limits.list.isEmpty()) item {
+        val own = limits.own
+        if (own.isEmpty()) item {
             Empty(R.drawable.ic_speed, "No limits", "Add one to cap how much of your internet speed a network or device can use.")
         }
-        itemsIndexed(limits.list.map { it.copy(label = state.nameOf(it)) }) { i, limit ->
+        itemsIndexed(own.map { it.copy(label = state.nameOf(it)) }) { i, limit ->
             ListRow(
-                limit.label, "↓ ${speed(limit.down)}   ↑ ${speed(limit.up)}" + if (limit.shared) "" else "\nFor each device", groupShape(i, limits.list.size),
+                limit.label, "↓ ${speed(limit.down)}   ↑ ${speed(limit.up)}" + if (limit.shared) "" else "\nFor each device", groupShape(i, own.size),
                 if (limit.network) R.drawable.ic_network else state.iconOf(state.macOf(limit)) ?: R.drawable.ic_devices, Modifier.padding(bottom = 2.dp),
                 highlighted = limits.on && limit.enabled, onClick = { editing = limit },
             ) { Switch(limit.enabled, { model.toggleLimit(limit, it) }, Modifier.semantics { contentDescription = "Limit ${limit.label}" }, enabled = ready) }
@@ -74,7 +79,7 @@ fun LimitsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClose
     editing?.let { LimitSheet(it, state, model) { editing = null } }
 }
 
-private fun speed(kbps: Int) = mbps(kbps).let { if (it.isEmpty()) "No limit" else "$it Mbps" }
+private fun speed(kbps: Int) = "${mbps(kbps)} Mbps"
 
 @Composable
 private fun LimitSheet(old: SpeedLimit?, state: UiState, model: MainViewModel, onClose: () -> Unit) {
@@ -84,7 +89,7 @@ private fun LimitSheet(old: SpeedLimit?, state: UiState, model: MainViewModel, o
     var up by remember { mutableStateOf(old?.let { mbps(it.up) }.orEmpty()) }
     var shared by remember { mutableStateOf(old?.shared ?: true) }
     var askDelete by remember { mutableStateOf(false) }
-    val used = state.limits?.list.orEmpty()
+    val used = state.limits?.own.orEmpty()
     val devices = state.reservations.filter { r -> used.none { it.target == "limit_" + r.ip.replace('.', '_') } }
     val lans = state.home?.lans.orEmpty().filter { lan -> used.none { it.network && it.target == lan.label } }
     val valid = Check.speed(down) == null && Check.speed(up) == null && !(down.isBlank() && up.isBlank())
@@ -116,8 +121,8 @@ private fun LimitSheet(old: SpeedLimit?, state: UiState, model: MainViewModel, o
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Field("Download Mbps", down, { down = it }, Modifier.weight(1f), KeyboardType.Decimal, Check.speed(down), hint = "Empty for no limit")
-            Field("Upload Mbps", up, { up = it }, Modifier.weight(1f), KeyboardType.Decimal, Check.speed(up), hint = "Empty for no limit")
+            Field("Download Mbps", down, { down = it }, Modifier.weight(1f), KeyboardType.Decimal, Check.speed(down), hint = "Empty for 1000, the highest")
+            Field("Upload Mbps", up, { up = it }, Modifier.weight(1f), KeyboardType.Decimal, Check.speed(up), hint = "Empty for 1000, the highest")
         }
         if (network) Choices(listOf("share" to "Shared by everyone", "priv" to "For each device"), setOf(if (shared) "share" else "priv")) {
             shared = it.first() == "share"

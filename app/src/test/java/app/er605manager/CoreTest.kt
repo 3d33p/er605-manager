@@ -154,7 +154,8 @@ class CoreTest {
         assertEquals(2500, kbps("2.5"))
         assertEquals("2.5", mbps(2500))
         assertEquals("100", mbps(100_000))
-        assertEquals("", mbps(NO_LIMIT))
+        assertEquals("1000", mbps(NO_LIMIT))
+        assertEquals(NO_LIMIT, kbps("1000"))
         assertEquals(NO_LIMIT, kbps(""))
         assertNull(Check.speed("50"))
         for (bad in listOf("0", "-1", "0.01", "2000", "x")) assertNotNull(bad, Check.speed(bad))
@@ -372,6 +373,30 @@ class CoreTest {
         val after = before.signedOut("x")
         assertEquals(listOf(before.names, before.icons, true, true, true, "x"), listOf(after.names, after.icons, after.lockOn, after.locked, after.ontOn, after.error))
         assertTrue(after.reservations.isEmpty())
+    }
+
+    @Test fun usageIsReadAndCovered() {
+        fun lan(label: String, ip: String) = Lan(label, label, ip, "255.255.255.0")
+        val lans = listOf(lan("LAN", "192.168.0.1"), lan("IoT", "192.168.1.1"))
+        assertEquals("192.168.0.0" to "255.255.254.0", rangeOf(lans))
+        assertEquals("192.168.0.0" to "255.255.255.0", rangeOf(lans.take(1)))
+        assertEquals("192.168.0.0" to "255.255.0.0", rangeOf(lans + lan("Guest", "192.168.200.1")))
+        assertEquals("192.168.0.0" to "255.255.255.0", rangeOf(lans + lan("Lab", "10.0.0.1")))
+        val rows = json("""[{"addr":"192.168.0.6","rx_bps":"9216","tx_bps":210,"rx_bytes":"3000000000","tx_bytes":"1000"},
+            {"addr":"192.168.0.6","rx_bps":"9216","tx_bps":210,"rx_bytes":"3000000000","tx_bytes":"1000"},
+            {"addr":"192.168.1.55","rx_bps":"---","tx_bps":"---","rx_bytes":"2502"},{"addr":"192.168.0.1"},{"addr":"8.8.8.8"}]""")
+        assertEquals(listOf(Usage("192.168.0.6", 9216, 210, 3000001000), Usage("192.168.1.55", 0, 0, 2502)), Parse.usage(rows, lans))
+        assertEquals(emptyList<Usage>(), Parse.usage(json("{}"), lans))
+        assertEquals(listOf("6 KB/s", "9.0 MB/s"), listOf(rate(6), rate(9216)))
+        assertEquals(listOf("2 KB", "455 MB", "2.50 GB"), listOf(dataSize(2502), dataSize(477_000_000), dataSize(2_684_354_560)))
+        val limits = Parse.limits(json("""{"qos_enable":"on"}"""), json("""[{"name":"mine","source_type":"network","network":["LAN"],"enable":"off"},
+            {"name":"usage_IoT","source_type":"network","network":"IoT","enable":"on"}]"""))
+        assertEquals(listOf("LAN"), limits.uncovered(lans).map { it.label })
+        assertEquals(listOf("mine"), limits.own.map { it.name })
+        val state = UiState(home = Home(emptyList(), lans, 0, 0, emptyList(), 0, emptyList()), limits = limits, counting = Counting(true, "", ""))
+        assertFalse(state.usageOn)
+        assertTrue(state.usagePartly)
+        assertTrue(state.copy(home = state.home!!.copy(lans = lans.drop(1))).usageOn)
     }
 
     @Test fun appNamesFollowTheDevice() {

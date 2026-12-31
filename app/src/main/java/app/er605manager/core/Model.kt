@@ -84,9 +84,27 @@ data class SpeedLimit(
     override val raw: JsonObject, override val index: Int,
     val name: String, val label: String, val network: Boolean, val target: String,
     val down: Int, val up: Int, val shared: Boolean, val enabled: Boolean,
-) : Entry
+) : Entry {
+    val forUsage get() = name.startsWith(USAGE)
+}
 
-data class Limits(val on: Boolean, val global: JsonObject, val list: List<SpeedLimit>)
+data class Limits(val on: Boolean, val global: JsonObject, val list: List<SpeedLimit>) {
+    /** Limits that belong to the person, without the ones Data usage adds. */
+    val own get() = list.filter { !it.forUsage }
+    val forUsage get() = list.filter { it.forUsage }
+
+    /** The router can hold limits back until a connection is busy, and then it doesn't count everything. */
+    val waits get() = global.on("threshold_enable")
+
+    /** Networks whose traffic no working limit takes in, by their names. */
+    fun uncovered(lans: List<Lan>) = lans.filter { lan -> list.none { it.enabled && it.network && it.target == lan.label } }
+}
+
+/** What one address is using, in KB a second, and what it has used, in bytes. Down is towards the device. */
+data class Usage(val ip: String, val down: Long, val up: Long, val total: Long)
+
+/** The router's per-address counters. [ip] and [mask] are the range it watches. */
+data class Counting(val on: Boolean, val ip: String, val mask: String)
 
 /** An entry the app only needs to find by its name. */
 data class Named(override val raw: JsonObject, override val index: Int, val name: String) : Entry
@@ -313,6 +331,15 @@ object Parse {
         },
     )
 
+    fun counting(e: JsonElement?) = e.asObject().let { Counting(it.on("status"), it.text("ip"), it.text("mask")) }
+
+    /** Some firmware versions list an address more than once, with the same counters. */
+    fun usage(e: JsonElement?, lans: List<Lan>): List<Usage> = e.asObjects().map { o ->
+        fun number(key: String) = o.text(key).toDoubleOrNull()?.toLong() ?: 0
+        Usage(o.text("addr"), number("rx_bps"), number("tx_bps"), number("rx_bytes") + number("tx_bytes"))
+    }.filter { u -> lans.any { inSubnet(u.ip, it.ip, it.mask) && u.ip != it.ip } }
+        .groupBy { it.ip }.map { (_, same) -> same.maxBy { it.total } }
+
     fun firewall(rules: JsonElement?, groups: JsonElement?, addresses: JsonElement?, services: JsonElement?) = Firewall(
         rules.asObjects().mapIndexed { i, o ->
             fun side(kind: String, group: String, network: String) = o.text(kind).ifEmpty { "ipgroup" }.let { Side(it, o.text(if (it == "network") network else group)) }
@@ -420,7 +447,7 @@ object Check {
         else -> null
     }
 
-    /** Speeds are typed in Mbps. Empty means no limit. */
+    /** Speeds are typed in Mbps. Empty means the highest. */
     fun speed(value: String) = when {
         value.isBlank() -> null
         kbps(value).let { it == null || it !in 100..NO_LIMIT } -> "Enter 0.1 to 1000"
@@ -437,13 +464,13 @@ object Check {
         if (value.toIntOrNull()?.let { it in 1..10080 } == true) null else "Enter 1 to 10080 minutes"
 }
 
-/** The router's own ceiling, which works as no limit. */
+/** The highest speed the router takes, which works as no limit. */
 const val NO_LIMIT = 1_000_000
 
 fun kbps(mbps: String): Int? = if (mbps.isBlank()) NO_LIMIT else mbps.trim().toBigDecimalOrNull()
     ?.takeIf { it.signum() > 0 && it <= 1_000_000.toBigDecimal() }?.multiply(1000.toBigDecimal())?.toInt()
 
-fun mbps(kbps: Int): String = if (kbps >= NO_LIMIT) "" else kbps.toBigDecimal().movePointLeft(3).stripTrailingZeros().toPlainString()
+fun mbps(kbps: Int): String = kbps.toBigDecimal().movePointLeft(3).stripTrailingZeros().toPlainString()
 
 fun ipNumber(ip: String): Long? {
     val parts = ip.split(".")
@@ -460,6 +487,34 @@ fun inSubnet(ip: String, network: String, mask: String): Boolean {
 }
 
 const val UNNAMED = "Unnamed device"
+
+/** Starts the names of the limits that Data usage adds. */
+const val USAGE = "usage_"
+
+/** High enough not to slow anything down by itself. It was tested on a real router, unlike 1000. */
+const val USAGE_SPEED = 999_000
+
+/** The smallest range that takes in every network, or just the first one when they have little in common. */
+fun rangeOf(lans: List<Lan>): Pair<String, String>? {
+    fun text(n: Long) = listOf(24, 16, 8, 0).joinToString(".") { (n shr it and 255).toString() }
+    val known = lans.mapNotNull { lan -> ipNumber(lan.ip)?.let { ip -> ipNumber(lan.mask)?.let { ip to it } } }
+    val first = known.firstOrNull() ?: return null
+    val mask = (known.minOf { (_, m) -> java.lang.Long.bitCount(m) } downTo 8).map { 0xFFFF_FFFFL shl (32 - it) and 0xFFFF_FFFFL }
+        .firstOrNull { m -> known.all { (ip, _) -> ip and m == first.first and m } } ?: first.second
+    return text(first.first and mask) to text(mask)
+}
+
+/** From KB a second, the way downloads usually show it. */
+fun rate(kb: Long) = if (kb < 1024) "$kb KB/s" else "%.1f MB/s".format(java.util.Locale.ROOT, kb / 1024.0)
+
+fun dataSize(bytes: Long): String {
+    val kb = bytes / 1024.0
+    return when {
+        kb < 1024 -> "%.0f KB".format(java.util.Locale.ROOT, kb)
+        kb < 1024 * 1024 -> "%.0f MB".format(java.util.Locale.ROOT, kb / 1024)
+        else -> "%.2f GB".format(java.util.Locale.ROOT, kb / 1024 / 1024)
+    }
+}
 
 /** Phones make up addresses like this for privacy, and may switch to a new one. */
 fun isPrivateMac(mac: String) = mac.getOrNull(1) in listOf('2', '6', 'A', 'E')

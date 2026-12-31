@@ -128,6 +128,7 @@ def fixed():
                                          {"interface": "WAN2", "t_label": "WAN/LAN2", "balance": "1"}],
         "admin/upnp?form=server_rule": [{"serviceName": "Game%20console", "protocal": "udp", "internalClient": "192.168.0.101",
                                          "externalPort": "3074", "internalPort": "3074"}],
+        "admin/ipstats?form=list": usage(),
         **FORMS,
         "admin/switch?form=state": [{"port": str(i), "state": "connected" if i < 5 else "disconnected",
                                      "speed": {1: "1000M", 4: "100M"}.get(i, "1000M") if i < 5 else "---"} for i in range(1, 6)],
@@ -140,6 +141,7 @@ def fixed():
 FILTER = {"enable": "off", "filter_mode": "black", "interfaces": ["ALL"], "host_mac": mac(1)}
 FORMS = {
     "admin/qos?form=global": {"qos_enable": "off", "threshold_enable": "off", "qos_threshold": "0"},
+    "admin/ipstats?form=setting": {"status": "off", "ip": "0.0.0.0", "mask": "0.0.0.0"},
     "admin/balance?form=load_balance": {"global_state": "on", "special_state": "on", "weights": [
         {"is_virtual": "0", "wan_id": "1", "name": "WAN1", "weight": "1"},
         {"is_virtual": "0", "wan_id": "2", "name": "WAN/LAN2", "weight": "1"}]},
@@ -157,6 +159,21 @@ def form_parts(kind, body):
         head, _, value = part[2:-2].partition(b"\r\n\r\n")
         parts.append((re.search(rb'name="(\w+)"', head)[1].decode(), value))
     return parts
+
+
+def usage():
+    """Like the real router, this only sees a network's traffic properly while a limit applies to it."""
+    if FORMS["admin/ipstats?form=setting"]["status"] != "on":
+        return []
+    t, rows = int(time.time()) % 5, []
+    limited = [r["network"] for r in GRIDS["admin/qos?form=rule"] if r["enable"] == "on" and r["source_type"] == "network"]
+    for ip, down, up, used in (("192.168.0.5", 340, 1210, 912), ("192.168.0.101", 9216, 210, 2480), ("192.168.0.118", 640, 45, 187),
+                               ("192.168.1.21", 12, 260, 340), ("192.168.1.60", 3170, 60, 1630), ("192.168.1.61", 0, 0, 0), ("192.168.10.1", 5, 5, 1)):
+        net = "LAN" if ip.startswith("192.168.0.") else "IoT"
+        seen = FORMS["admin/qos?form=global"]["qos_enable"] == "on" and net in limited
+        rows.append({"addr": ip, "rx_bps": str(down + t if down else 0) if seen else "1", "tx_bps": str(up) if seen else "1", "rx_pps": "1", "tx_pps": "1",
+                     "rx_bytes": str((used << 20) + t if seen else 3105), "tx_bytes": str((used << 14) if seen and used else 0) if used else "---", "rx_pkts": "9", "tx_pkts": "10"})
+    return rows + rows[:1]
 
 
 class Router(http.server.BaseHTTPRequestHandler):

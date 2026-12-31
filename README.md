@@ -38,6 +38,7 @@ These were taken with the pretend router, so the devices and addresses are made 
 - **Restarts**: now, or by day, week or month.
 - **Blocked devices**: every blocked device in one place, even after its lease ends.
 - **Firewall**: access rules and address groups.
+- **Data usage**: live download and upload speed for each device, and how much data it has used. Off until you turn it on.
 - **Speed limits**: for a network or a single device.
 - **Load balancing and failover**: share traffic between connections, or keep one in reserve.
 - **UPnP** and **port forwarding**.
@@ -46,6 +47,10 @@ These were taken with the pretend router, so the devices and addresses are made 
 - Light or dark theme, or the same as the phone.
 - App lock with fingerprint, face or the phone's screen lock.
 - Fibre ONT monitoring, described below.
+
+### Data usage
+
+The router normally passes traffic through a hardware shortcut that skips its per-device counters. Turning on monitoring gives each network a 999 Mbps limit, which sends the traffic through the processor so that it's counted. That uses more CPU and may slow very fast connections. Turning it off removes those limits and leaves your own alone. Traffic between devices on the same network isn't counted.
 
 ### Fibre signal
 

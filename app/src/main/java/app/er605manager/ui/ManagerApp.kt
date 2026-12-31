@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 private fun Page.label() = when (this) {
     Page.Home -> "Home"; Page.Devices -> "Devices"; Page.Network -> "Network"; Page.Vpn -> "VPN"
     Page.More -> "More"; Page.Ports -> "Port forwarding"; Page.Firmware -> "Firmware update"; Page.Backup -> "Backup"
-    Page.Restarts -> "Scheduled restarts"; Page.Limits -> "Speed limits"; Page.Balance -> "Load balancing"
+    Page.Restarts -> "Scheduled restarts"; Page.Usage -> "Data usage"; Page.Limits -> "Speed limits"; Page.Balance -> "Load balancing"
     Page.Upnp -> "UPnP"; Page.Blocked -> "Blocked devices"; Page.Firewall -> "Firewall"; Page.Settings -> "Settings"
 }
 
@@ -288,6 +288,7 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSetting
                 Page.Firewall -> FirewallPage(state, model, adding) { adding = false }
                 Page.Blocked -> BlockedPage(state, model)
                 Page.Restarts -> RestartsPage(state, model, adding) { adding = false }
+                Page.Usage -> UsagePage(state, model)
                 Page.Limits -> LimitsPage(state, model, adding) { adding = false }
                 Page.Balance -> BalancePage(state, model)
                 Page.Upnp -> UpnpPage(state, model)
