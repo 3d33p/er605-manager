@@ -48,15 +48,25 @@ import androidx.activity.result.contract.ActivityResultContracts
 @Composable
 fun BackupPage(state: UiState, model: MainViewModel) {
     var password by remember { mutableStateOf("") }
-    val error = Check.backupPassword(password)
+    val fits = model.ownPasswordFits()
+    val same = state.backupSame && fits
+    val error = if (same) null else Check.backupPassword(password)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp)) {
         Section("Back up settings", note = "Saves everything set on the router to one file.") {
-            Field(
+            SwitchRow("Use my router password", same, fits) { model.setBackupSame(it) }
+            if (!fits) Text(
+                "Your router password can't be used, because backups need 10 to 64 characters with at least one symbol.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (same) Text(
+                "To restore this file, you need the password the router has today, even if you change it later.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ) else Field(
                 "Password (optional)", password, { password = it }, secret = true, error = error,
                 hint = "The file holds your VPN keys and internet login, so a password is a good idea. You need it to restore.",
             )
             Button(
-                { model.backUp(password) }, Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                { model.backUp(if (same) null else password) }, Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 enabled = error == null && state.canEdit && !state.saving,
             ) { if (state.saving) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) else Text("Back up") }
             Text(

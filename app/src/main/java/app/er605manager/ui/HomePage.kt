@@ -51,6 +51,9 @@ fun HomePage(state: UiState, model: MainViewModel, onNetwork: () -> Unit, onUpda
             return@PageList
         }
         item { StatusCard(home) }
+        (state.update as? UpdateCheck.Available)?.release?.takeIf { it.firmware.build != state.skipped }?.let { release ->
+            item { UpdateCard(release, state.about?.firmware.orEmpty(), onUpdate) { model.skipUpdate(release) } }
+        }
         item { Spacer(Modifier.height(12.dp)) }
         item {
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -91,6 +94,19 @@ fun HomePage(state: UiState, model: MainViewModel, onNetwork: () -> Unit, onUpda
                     FilledTonalButton(onUpdate, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Update to ${it.release.firmware.version}") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(release: Release, installed: String, onOpen: () -> Unit, onSkip: () -> Unit) {
+    Section(
+        "Firmware ${release.firmware.version} is available", Modifier.padding(top = 12.dp),
+        note = Firmware.installed(installed)?.let { "Your router has ${it.version}." },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(onSkip, Modifier.heightIn(min = 52.dp)) { Text("Not now") }
+            FilledTonalButton(onOpen, Modifier.weight(1f).heightIn(min = 52.dp)) { Text(if (release.notes.isEmpty()) "See update" else "See what's new") }
         }
     }
 }

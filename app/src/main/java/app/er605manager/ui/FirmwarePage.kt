@@ -71,7 +71,7 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                 else -> Unit
             }
             OutlinedButton(
-                model::checkForUpdate, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                { model.checkForUpdate() }, Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 enabled = update != UpdateCheck.Checking && state.download !is Download.Running,
             ) { Text(if (update == UpdateCheck.Checking) "Checking" else "Check for firmware update") }
             TextButton({ browser.openUri(hardware.page(state.site)) }, Modifier.fillMaxWidth()) { Text("Open TP-Link's page") }
@@ -80,6 +80,7 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
             "Firmware ${update.release.firmware.version}",
             note = "Build ${update.release.firmware.build}" + if (update.release.region.isEmpty()) "" else "  ·  Region ${update.release.region}",
         ) {
+            if (update.release.minimum.isNotEmpty()) Note(update.release.minimum)
             when (val download = state.download) {
                 null, is Download.Failed -> {
                     if (download is Download.Failed) Text(download.reason, color = MaterialTheme.colorScheme.error)
@@ -109,6 +110,17 @@ fun FirmwarePage(state: UiState, model: MainViewModel, onBackup: () -> Unit) {
                     Button(
                         { askInstall = true }, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled = state.canEdit && state.backedUp && !state.saving,
                     ) { Text("Install") }
+                }
+            }
+        }
+        if (update is UpdateCheck.Available && update.release.notes.isNotEmpty()) Section("What's new", note = "TP-Link's release notes for ${update.release.firmware.version}") {
+            update.release.notes.forEach { (heading, items) ->
+                Text(heading, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                items.forEach { item ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("•", style = MaterialTheme.typography.bodyMedium)
+                        Text(item, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         }

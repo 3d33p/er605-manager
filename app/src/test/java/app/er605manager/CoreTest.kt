@@ -225,6 +225,22 @@ class CoreTest {
         assertNull(FirmwareSource.newest("<html></html>", mine))
     }
 
+    @Test fun releaseNotesAreReadFromThePage() {
+        val page = """<script>var a = "Release Note";</script><h2>Latest Version</h2><h3>ER605(UN)_V2.30_2.4.11 Build 20261112</h3>
+            <p><b>Minimum FW Version for Update:</b> 2.1.2</p><a href="x">Download</a><h2>Release Note</h2>
+            <div><p>Version Info</p><p>1. Something</p><p>a) ER605 V2.30</p><p><strong>New Features:</strong></p><p>1. Finds&nbsp;odd events</p>
+            <p>Bug Fixed</p><p>1. A &amp; B<br/>2. It&#39;s <b>stable</b></p></div><a>Read More</a>
+            <h2>Historical Versions</h2><h3>ER605(UN)_V2.30_2.4.10 Build 20260916</h3><a>Release Note</a>"""
+        val release = FirmwareSource.newest(page, mine)!!
+        assertEquals(listOf("New Features" to listOf("Finds odd events"), "Bug Fixed" to listOf("A & B", "It's stable")), release.notes)
+        assertEquals("Minimum FW Version for Update: 2.1.2", release.minimum)
+        // Notes for another version, or a page laid out differently, must not be shown as this one's.
+        val other = page.replaceFirst("2.4.11 Build 20261112", "2.4.9 Build 20260101")
+        assertEquals("2.4.10", FirmwareSource.newest(other, mine)!!.firmware.version)
+        assertTrue(FirmwareSource.newest(other, mine)!!.notes.isEmpty())
+        assertTrue(FirmwareSource.newest("ER605(UN)_V2.30_2.4.11 Build 20261112", mine)!!.notes.isEmpty())
+    }
+
     @Test fun onlyAnExactDownloadIsOffered() {
         fun url(vararg links: String, title: String = "ER605(UN)_V2.30_2.4.11 Build 20261112") =
             FirmwareSource.newest(title + links.joinToString("") { "<a href=\"$it\">" }, mine)!!.url

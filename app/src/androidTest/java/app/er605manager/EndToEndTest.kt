@@ -52,6 +52,10 @@ class EndToEndTest {
             find()
             ui.onNode(button).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
+        val opened = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
+        val notes = "<h2>Latest Version</h2><p>ER605(UN)_V2.30_2.4.11 Build 20261112</p><h2>Release Note</h2><p>New Features</p><p>1. A pretend feature</p>" +
+            "<p>Bug Fixed</p><p>1. A pretend bug</p><p>2. Another pretend bug</p><a>Read More</a>"
+        opened.fetch = { _, _ -> notes.toByteArray() }
         shot("sign-in")
         type("Router address", "10.0.2.2:8443")
         type("Password", "wrong")
@@ -66,6 +70,14 @@ class EndToEndTest {
         ui.onNode(hasText("Sign in") and hasClickAction()).performScrollTo()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         wait("Internet is on")
+        wait("Firmware 2.4.11 is available")
+        shot("update-notice")
+        press("See what's new")
+        wait("Another pretend bug")
+        shot("release-notes")
+        tab("Home")
+        press("Not now")
+        ui.waitUntil(20_000) { ui.onAllNodesWithText("Not now").fetchSemanticsNodes().isEmpty() }
         shot("home")
         // Rotating must keep the session, because the router refuses a second one.
         ui.activityRule.scenario.recreate()
@@ -553,6 +565,10 @@ class EndToEndTest {
         ui.onNodeWithText("Back up").assertIsNotEnabled()
         type("Password (optional)", "a-good-password")
         shot("backup")
+        press("Use my router password")
+        wait("the password the router has today")
+        ui.onNodeWithText("Password (optional)").assertDoesNotExist()
+        shot("backup-same")
         press("Back up")
         ui.waitUntil(20_000) { model.state.value.backup != null }
         var saved = 0

@@ -49,6 +49,16 @@ class SavedRouter(context: Context) {
         get() = texts("icons")
         set(value) = saveTexts("icons", value)
 
+    /** Whether backups use the router's own password. */
+    var backupSame: Boolean
+        get() = prefs.getBoolean("backup_same", false)
+        set(value) = prefs.edit { putBoolean("backup_same", value) }
+
+    /** The firmware build whose notice was put away. */
+    var skipped: Int
+        get() = prefs.getInt("skipped_build", 0)
+        set(value) = prefs.edit { putInt("skipped_build", value) }
+
     var lock: Boolean
         get() = prefs.getBoolean("lock", false)
         set(value) = prefs.edit { putBoolean("lock", value) }
