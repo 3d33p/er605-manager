@@ -1,41 +1,91 @@
 # ER605 Manager
 
-An Android app for the TP-Link ER605 router in standalone mode, with no Omada controller needed.
+An unofficial Android app for the TP-Link ER605 router in standalone mode, with no Omada controller needed.
 
-- **Home**: internet status for each WAN, CPU and memory, and uptime.
-- **Devices**: who has an address, with search. Tap one to name it, reserve its IP or block it. Names and icons stay in the app, tied to the MAC address.
-- **Network**: change DHCP ranges, lease times and DNS. WAN and LAN addresses are view-only, but you can give each internet connection a name in the app.
-- **VPN**: WireGuard and dynamic DNS switches. Add a device and scan its QR code with the WireGuard app.
-- **More**: firmware updates, settings backup, restarts now or on a schedule, blocked devices, firewall rules and address groups, speed limits, load balancing and failover, UPnP, and port forwarding.
-- **Fibre signal**: optional RX power, temperature and history from a TP-Link XZ000-G7 ONT, shown with each connection on Home and in Network.
-- **Settings**: the gear at the top, for the theme, ONTs, an optional fingerprint, face or screen lock, and signing out.
-- Light and dark themes that follow your phone, or your own choice.
+> **Not a TP-Link product.** This is an independent hobby project. It has no connection to TP-Link or Omada, and neither has approved, sponsored or reviewed it. Please read the [disclaimer](#disclaimer) before you use it.
 
-> **Early version.** TP-Link has no public API for this, so the app sends the same requests as the router's web page, matched to ER605 v2 firmware 2.4.5 and also in use on 2.4.10. A firmware update can break it. Back up the router's settings on its web page before you make changes.
+## What it does
 
-## How it stays safe
+**Home**
+- Internet status for each connection, CPU and memory, uptime and ports.
 
-- The app talks only to your router. The one exception is the firmware update page, which reads and downloads from TP-Link's site when you ask it to. There is no cloud, account or tracking.
-- The router signs its own certificate, so the app remembers it on first use and warns you if it changes.
-- The password is encrypted with a key held by Android. If the router refuses it, the app asks you again and never retries by itself, because repeated failures lock the router.
-- Firmware is only installed if it comes from TP-Link's page for your exact hardware version, arrives undamaged, is labelled with the right model, region, version and hardware family, and you have saved a backup first. The contents are encrypted, so the final check is the router's own.
-- ONT passwords are encrypted on the phone too, but the ONT itself has no encryption, so they travel to it as plain text. The app only sends one to a private address that answers like an XZ000-G7, and never retries a refused one.
-- The router allows one sign-in at a time, so the app signs out when you leave it.
+**Devices**
+- See who has an address, and search by name, IP or MAC address.
+- Give a device a name and one of 36 icons. Both stay in the app and follow the MAC address.
+- Reserve an address, or block a device.
 
-It works away from home too, over a VPN to your network.
+**Network**
+- Change DHCP ranges, lease times and DNS.
+- Name your internet connections, for example after your providers. The names stay in the app and show wherever it mentions the connection.
+- WAN and LAN addresses are view-only.
+
+**VPN**
+- Turn WireGuard and dynamic DNS on and off.
+- Add a WireGuard device, then scan its QR code or save its setup as a file.
+
+**More**
+- **Firmware**: find, check and install updates.
+- **Backup**: save the router's settings to a file, with an optional password.
+- **Restarts**: now, or by day, week or month.
+- **Blocked devices**: every blocked device in one place, even after its lease ends.
+- **Firewall**: access rules and address groups.
+- **Speed limits**: for a network or a single device.
+- **Load balancing and failover**: share traffic between connections, or keep one in reserve.
+- **UPnP** and **port forwarding**.
+
+**Settings** (the gear at the top)
+- Light or dark theme, or the same as the phone.
+- App lock with fingerprint, face or the phone's screen lock.
+- Fibre ONT monitoring, described below.
+
+### Fibre signal
+
+If your fibre comes in through a TP-Link XZ000-G7 ONT, the app can show its RX power next to each connection, with a warning when the signal is weak. It also shows a history, TX power, temperature, voltage, CPU, memory and uptime. Turn it on in Settings and add each ONT's address and password.
+
+## What it works with
+
+| | |
+|---|---|
+| Router | ER605 v2 in standalone mode, firmware 2.4.5 and 2.4.10 |
+| ONT (optional) | TP-Link XZ000-G7 |
+| Phone | Android 10 or later |
+
+Other hardware versions, other firmware and routers managed by an Omada controller are untested. It works away from home too, over a VPN to your network.
+
+TP-Link has no public API for this, so the app sends the same requests as the router's own web page. A firmware update can break it. Back up the router before you make changes, and keep its web page at hand in case something doesn't work.
 
 ## Install
 
-Add this repository's URL to [Obtainium](https://github.com/ImranR98/Obtainium), or download the APK from Releases. Needs Android 10 or later.
+Add this repository's URL to [Obtainium](https://github.com/ImranR98/Obtainium), or download the APK from [Releases](https://github.com/3d33p/er605-manager/releases).
+
+## Privacy and safety
+
+- **No cloud, account or tracking.** The app talks only to your router and any ONTs you add. The one exception is the firmware page, which reads and downloads from TP-Link's site when you ask it to.
+- **Passwords** are encrypted with a key held by Android. If the router or an ONT refuses one, the app asks you for it again and doesn't retry by itself, because repeated failures lock the device.
+- **The router's certificate** is self-signed, so the app remembers it on first use and warns you if it changes.
+- **ONTs have no encryption**, so an ONT password travels to it as plain text. The app sends it only to a private address that answers like an XZ000-G7. Use a password you don't use elsewhere.
+- **App lock** guards the app's screen. Anyone who knows your phone's PIN can also open it.
+- **WireGuard codes and files** hold a private key. Anyone who gets one can join your network.
+- **Firmware** is installed only if it comes from TP-Link's page for your exact hardware version, arrives undamaged, is labelled with the right model, region, version and hardware family, and you've saved a backup first. Its contents are encrypted, so the final check is the router's own.
+- **One sign-in at a time** is all the router allows, so the app signs out when you leave it.
+
+## Disclaimer
+
+- This is an unofficial, independent project. It is not affiliated with, endorsed by, sponsored by or supported by TP-Link or Omada.
+- "TP-Link", "Omada" and product names such as ER605 and XZ000-G7 are trademarks of their owners. They're used here only to say what the app works with.
+- Please don't ask TP-Link for help with this app. Report problems in this repository's [issues](https://github.com/3d33p/er605-manager/issues) instead.
+- The app changes real settings on your router and can install firmware on it. A mistake, a bug or an interrupted update could cut off your internet, lock you out, or leave the router needing a reset or repair. It might also affect your warranty.
+- The app is provided as is, without a warranty of any kind. You use it at your own risk, and the author isn't responsible for any damage or loss that comes from it.
+- Use it only with equipment you own or have permission to manage.
 
 ## Development
 
-`tools/mock_router.py` is a pretend router to test against (sign in with `admin` / `test-password`). `tools/er605_probe.py` and `tools/ont_probe.py` save the data format of a real router or ONT, with secrets masked, without changing anything.
+`tools/mock_router.py` is a pretend router to test against (sign in with `admin` / `test-password`). It also runs a pretend ONT on the next port, with the password `ont-password !`. `tools/er605_probe.py` and `tools/ont_probe.py` save the data format of a real router or ONT, with secrets masked, without changing anything.
+
+Pushing to `ci-check` walks through the whole app on an emulator against the pretend router.
 
 To release, raise `VERSION_NAME` and `VERSION_CODE` in `gradle.properties` and push to `main`. The signing key is read from the `SIGNING_KEY` repository secret, as `password:base64-of-the-PKCS12-keystore`.
 
 ## Credits
 
 The sign-in method was worked out by [omada-gateway-client](https://github.com/Mahocke/omada-gateway-client) (MIT). Icons are Google's [Material Symbols](https://fonts.google.com/icons), under the Apache License 2.0.
-
-Not affiliated with or endorsed by TP-Link.
