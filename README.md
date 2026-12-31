@@ -34,8 +34,8 @@ These were taken with the pretend router, so the devices and addresses are made 
 - Add a WireGuard device, then scan its QR code or save its setup as a file.
 
 **More**
-- **Firmware**: find, check and install updates.
-- **Backup**: save the router's settings to a file, with an optional password.
+- **Firmware**: find, check and install updates. The app looks for a new version when it opens, and shows TP-Link's release notes.
+- **Backup**: save the router's settings to a file, with an optional password, which can be your router password.
 - **Restarts**: now, or by day, week or month.
 - **Blocked devices**: every blocked device in one place, even after its lease ends.
 - **Firewall**: access rules and address groups.
@@ -75,7 +75,7 @@ Add this repository's URL to [Obtainium](https://github.com/ImranR98/Obtainium),
 
 ## Privacy and safety
 
-- **No cloud, account or tracking.** The app talks only to your router and any ONTs you add. The one exception is the firmware page, which reads and downloads from TP-Link's site when you ask it to.
+- **No cloud, account or tracking.** The app talks only to your router and any ONTs you add. The one exception is TP-Link's site: the app reads its public firmware page when it opens, and downloads firmware when you ask it to.
 - **Passwords** are encrypted with a key held by Android. If the router or an ONT refuses one, the app asks you for it again and doesn't retry by itself, because repeated failures lock the device.
 - **The router's certificate** is self-signed, so the app remembers it on first use and warns you if it changes.
 - **ONTs have no encryption**, so an ONT password travels to it as plain text. The app sends it only to a private address that answers like an XZ000-G7. Use a password you don't use elsewhere.

@@ -52,7 +52,13 @@ enum class Site(val path: String, val label: String) {
 }
 
 /** The newest firmware TP-Link lists. [url] is null when no download link matches it exactly. */
-data class Release(val firmware: Firmware, val region: String, val url: String?)
+data class Release(
+    val firmware: Firmware, val region: String, val url: String?,
+    /** What changed, by heading, such as Bug Fixed. Empty when the page doesn't say. */
+    val notes: List<Pair<String, List<String>>> = emptyList(),
+    /** TP-Link's own line about the oldest version that can take this update. */
+    val minimum: String = "",
+)
 
 class FirmwareProblem(message: String) : IOException(message)
 
@@ -71,6 +77,7 @@ object FirmwareSource {
         val firmware = titles.maxOfOrNull { it.second } ?: return null
         val region = titles.filter { it.second == firmware }.map { it.first }.singleOrNull()
             ?: return Release(firmware, "", null)
+        val lines = lines(html)
         val family = Regex.escape(hardware.version.substringBefore('.'))
         val name = Regex(
             model + """\s*\(""" + region + """\)[\s_]*V(?:""" + family + """(?:\.0)?|""" + Regex.escape(hardware.version) + """)[\s_]+""" +
@@ -79,7 +86,53 @@ object FirmwareSource {
         )
         val links = Regex("""https://static\.tp-link\.com/[^"'<>\\]+?\.zip""").findAll(text).map { it.value }.toSet()
             .filter { name.matches(decode(it.substringAfterLast('/'))) }
-        return Release(firmware, region, links.singleOrNull()?.replace(" ", "%20"))
+        return Release(firmware, region, links.singleOrNull()?.replace(" ", "%20"), notes(lines, firmware), minimum(lines, firmware))
+    }
+
+    /** The page's text without its markup, one line for each block. */
+    private fun lines(html: String): List<String> = html
+        .replace(Regex("(?is)<(script|style)\\b.*?</\\1>|<!--.*?-->"), " ")
+        .replace(Regex("\\s+"), " ")
+        .replace(Regex("(?i)<br\\b[^>]*>|</?(?:p|div|li|ul|ol|h[1-6]|tr|td|table|section|dt|dd|dl|a|button)\\b[^>]*>"), "\n")
+        .replace(Regex("<[^>]*>"), "")
+        .replace(Regex("&#(x?)([0-9A-Fa-f]{1,6});")) { m ->
+            m.groupValues[2].toIntOrNull(if (m.groupValues[1].isEmpty()) 10 else 16)?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: " "
+        }
+        .replace("&nbsp;", " ").replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        .lines().map { it.replace(Regex("[\\s\\u00A0]+"), " ").trim() }.filter { it.isNotEmpty() }
+
+    /** The lines about the latest version, up to its release note, and only if that's the version in question. */
+    private fun latest(lines: List<String>, firmware: Firmware): IntRange? {
+        val start = lines.indexOfFirst { it.equals("Latest Version", ignoreCase = true) }.takeIf { it >= 0 } ?: return null
+        val end = (start until lines.size).firstOrNull { Regex("(?i)release notes?:?").matches(lines[it]) } ?: return null
+        val about = lines.subList(start, end).joinToString(" ")
+        return (start until end).takeIf { firmware.version in about && firmware.build.toString() in about }
+    }
+
+    private fun minimum(lines: List<String>, firmware: Firmware): String {
+        val at = latest(lines, firmware)?.firstOrNull { lines[it].startsWith("Minimum F", ignoreCase = true) } ?: return ""
+        // The version can be on a line of its own.
+        val line = lines[at].trimEnd(':', ' ')
+        return (if (line.any(Char::isDigit)) line else "$line: ${lines.getOrElse(at + 1) { "" }}").takeIf { it.any(Char::isDigit) }.orEmpty().take(300)
+    }
+
+    private fun notes(lines: List<String>, firmware: Firmware): List<Pair<String, List<String>>> {
+        val from = (latest(lines, firmware) ?: return emptyList()).last + 2
+        val heading = Regex("(?i)(new features?|(?:feature )?enhancements?|improvements?|optimi[sz]ations?|(?:new features?|enhancements?) ?(?:/|&|and) ?enhancements?|bugs? fix(?:ed|es)?|fixed bugs?|notes?):?")
+        val number = Regex("(?:\\d{1,2}[.)]|[•·-])\\s*")
+        val found = mutableListOf<Pair<String, MutableList<String>>>()
+        for (line in lines.drop(from).takeWhile { !Regex("(?i)read more|historical versions?|release notes?").matches(it) }.take(200)) {
+            // Anything before the first heading is about which models and versions it suits.
+            if (heading.matches(line)) found += line.trimEnd(':') to mutableListOf()
+            else if (Regex("(?i)version info(rmation)?:?").matches(line)) found.clear()
+            else {
+                val items = found.lastOrNull()?.second ?: continue
+                val mark = number.matchAt(line, 0)
+                val text = line.substring(mark?.value?.length ?: 0).take(500)
+                if (text.isNotEmpty()) items += text
+            }
+        }
+        return found.filter { it.second.isNotEmpty() }
     }
 
     private fun decode(name: String) =

@@ -81,6 +81,8 @@ data class UiState(
     /** Settings read from the router, waiting to be saved to a file. */
     val backup: ByteArray? = null,
     val backedUp: Boolean = false,
+    val backupSame: Boolean = false,
+    val skipped: Int = 0,
     val blocking: Blocking? = null,
     val devices: List<Device>? = null,
     /** Names given in the app, by MAC address. */
@@ -161,7 +163,7 @@ data class UiState(
 
     /** Forgets everything about the router, but not what belongs to the app. */
     fun signedOut(error: String? = null) =
-        UiState(theme = theme, site = site, names = names, icons = icons, lockOn = lockOn, locked = locked, ontOn = ontOn, onts = onts, error = error)
+        UiState(theme = theme, site = site, names = names, icons = icons, lockOn = lockOn, locked = locked, ontOn = ontOn, onts = onts, error = error, backupSame = backupSame, skipped = skipped)
 
     /** The devices with the names given in the app. */
     val named: List<Device>? get() = devices?.map { d -> names[d.mac]?.let { d.copy(name = it, routerName = d.name) } ?: d }
@@ -194,7 +196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names, icons = saved.icons, lockOn = saved.lock, locked = saved.lock, ontOn = saved.ontOn, onts = savedOnts()))
+    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names, icons = saved.icons, lockOn = saved.lock, locked = saved.lock, ontOn = saved.ontOn, onts = savedOnts(), backupSame = saved.backupSame, skipped = saved.skipped))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -211,6 +213,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var noticing: Job? = null
     private var started = false
     private var leftAt: Long? = null
+    private var checking: Job? = null
+    private var checkedAt = 0L
     internal var lockAfter = 60_000L
 
     /** A sign-in went out but its answer never came, so the router may count this phone as signed in. */
@@ -382,6 +386,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 download = it.download.takeIf { _ -> it.about == about },
             ) }
         startPolling()
+        val known = _state.value.update.let { it is UpdateCheck.Available || it == UpdateCheck.UpToDate }
+        if (!known || SystemClock.elapsedRealtime() - checkedAt > 6 * 3_600_000L) checkForUpdate(quiet = true)
     }
 
     private suspend fun readHome(router: RouterClient) = Parse.home(
@@ -891,6 +897,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseSite(site: Site) {
         saved.site = site
         _state.update { it.copy(site = site, update = null, download = null) }
+        checkForUpdate()
     }
 
     private fun savedOnts() = saved.onts.mapValues { (wan, setup) ->
@@ -955,12 +962,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Asks TP-Link's site, because the router can't check for updates by itself. */
-    fun checkForUpdate() {
+    /** Puts the notice on Home away until there's a newer version than this one. */
+    fun skipUpdate(release: Release) {
+        saved.skipped = release.firmware.build
+        _state.update { it.copy(skipped = release.firmware.build) }
+    }
+
+    /**
+     * Asks TP-Link's site, because the router can't check for updates by itself. The [quiet] check when the app
+     * opens says nothing if it doesn't work out, and leaves a download alone.
+     */
+    fun checkForUpdate(quiet: Boolean = false) {
         val about = _state.value.about ?: return
         val hardware = Hardware.of(about.hardware) ?: return
-        viewModelScope.launch {
-            _state.update { it.copy(update = UpdateCheck.Checking, download = null) }
+        if (quiet && (_state.value.download != null || _state.value.update == UpdateCheck.Checking)) return
+        checking?.cancel()
+        checking = viewModelScope.launch {
+            if (!quiet) _state.update { it.copy(update = UpdateCheck.Checking, download = null) }
             val newest = try {
                 FirmwareSource.newest(fetch(hardware.page(_state.value.site)) {}.decodeToString(), hardware)
             } catch (_: IOException) {
@@ -972,7 +990,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 newest.firmware > installed -> UpdateCheck.Available(newest)
                 else -> UpdateCheck.UpToDate
             }
-            _state.update { it.copy(update = result) }
+            if (result != UpdateCheck.Failed) checkedAt = SystemClock.elapsedRealtime()
+            _state.update { if (quiet && (result == UpdateCheck.Failed || it.download != null || it.about != about)) it else it.copy(update = result) }
         }
     }
 
@@ -995,8 +1014,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Reads the settings first. The screen then asks where to save them. */
-    fun backUp(password: String) {
+    fun setBackupSame(on: Boolean) {
+        saved.backupSame = on
+        _state.update { it.copy(backupSame = on) }
+    }
+
+    /** Whether the router's own password also meets its rules for backups. */
+    fun ownPasswordFits() = current?.password.orEmpty().let { it.isNotEmpty() && Check.backupPassword(it) == null }
+
+    /** Reads the settings first. The screen then asks where to save them. A null [chosen] uses the router's own password. */
+    fun backUp(chosen: String?) {
+        val password = chosen ?: current?.password ?: return
         val router = client ?: return
         if (_state.value.saving || !_state.value.canEdit) return
         viewModelScope.launch {
