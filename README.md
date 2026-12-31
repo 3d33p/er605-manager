@@ -4,6 +4,15 @@ An unofficial Android app for the TP-Link ER605 router in standalone mode, with 
 
 > **Not a TP-Link product.** This is an independent hobby project. It has no connection to TP-Link or Omada, and neither has approved, sponsored or reviewed it. Please read the [disclaimer](#disclaimer) before you use it.
 
+## Screenshots
+
+| | | |
+|---|---|---|
+| <img src="docs/home.jpg" width="240" alt="Home page with internet status, CPU and memory"> | <img src="docs/devices.jpg" width="240" alt="List of devices with their addresses"> | <img src="docs/icons.jpg" width="240" alt="Choosing an icon for a device"> |
+| <img src="docs/vpn.jpg" width="240" alt="WireGuard and dynamic DNS switches"> | <img src="docs/schedule.jpg" width="240" alt="Setting up a weekly restart"> | <img src="docs/more-dark.jpg" width="240" alt="More page in the dark theme"> |
+
+These were taken with the pretend router, so the devices and addresses are made up.
+
 ## What it does
 
 **Home**
@@ -89,3 +98,9 @@ To release, raise `VERSION_NAME` and `VERSION_CODE` in `gradle.properties` and p
 ## Credits
 
 The sign-in method was worked out by [omada-gateway-client](https://github.com/Mahocke/omada-gateway-client) (MIT). Icons are Google's [Material Symbols](https://fonts.google.com/icons), under the Apache License 2.0.
+
+## Licence
+
+Copyright (C) 2026 3d33p
+
+ER605 Manager is free software under the [GNU General Public License, version 3](LICENSE). You can use, study, change and share it. If you share a changed version, you must share its source code under the same licence. It comes without any warranty.
