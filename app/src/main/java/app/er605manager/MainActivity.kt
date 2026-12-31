@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
+            // Keeps what was on the screen out of the recent apps list, while screenshots still work.
+            LaunchedEffect(state.lockOn) { if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!state.lockOn) }
             AppTheme(dark) {
                 val surface = MaterialTheme.colorScheme.surface
                 LaunchedEffect(surface) { window.setBackgroundDrawable(surface.toArgb().toDrawable()) }

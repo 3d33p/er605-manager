@@ -52,6 +52,7 @@ fun SettingsPage(state: UiState, model: MainViewModel) {
                 setOf(state.theme.name),
             ) { model.setTheme(Theme.valueOf(it.first())) }
         }
+        LockSetting(state, model)
         OntSettings(state, model)
         Section("Account", Modifier.padding(top = 12.dp)) {
             Detail("Signed in to", model.saved.host)

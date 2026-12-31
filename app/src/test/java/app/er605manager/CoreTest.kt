@@ -367,6 +367,13 @@ class CoreTest {
         assertEquals("a%20b!@&%22%23%E2%82%B9%0D%0A", OntClient.escape("a b!@&\"#₹\r\n"))
     }
 
+    @Test fun signingOutKeepsTheAppsOwnSettings() {
+        val before = UiState(names = mapOf("a" to "b"), icons = mapOf("a" to "Phone"), lockOn = true, locked = true, ontOn = true, reservations = listOf(Reservation(JsonObject(emptyMap()), 0, "1", "a", "1.1.1.1", "", "", true)))
+        val after = before.signedOut("x")
+        assertEquals(listOf(before.names, before.icons, true, true, true, "x"), listOf(after.names, after.icons, after.lockOn, after.locked, after.ontOn, after.error))
+        assertTrue(after.reservations.isEmpty())
+    }
+
     @Test fun appNamesFollowTheDevice() {
         val reserved = Parse.reservations(json("""[{"mac":"02-00-00-00-00-01","ip":"192.168.0.9","note":"Plug"},{"mac":"02-00-00-00-00-02","ip":"192.168.0.8","note":""}]"""))
         val state = UiState(

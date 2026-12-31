@@ -86,6 +86,19 @@ class EndToEndTest {
         type("Name", "")
         press("Save name")
         wait("Pixel-9")
+        press("Pixel-9")
+        press("Change icon")
+        shot("icons")
+        ui.onNodeWithContentDescription("Phone icon").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Phone icon").assertDoesNotExist()
+        ui.onNodeWithText("Phone").assertExists()
+        androidx.test.espresso.Espresso.pressBack()
+        press("Porch camera")
+        press("Change icon")
+        ui.onNodeWithContentDescription("Camera icon").performScrollTo().performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitForIdle()
+        shot("device-icons")
         press("Porch camera")
         type("Name", "Front door ₹")
         press("Save")
@@ -363,6 +376,40 @@ class EndToEndTest {
         // Settings goes back to the page it was opened from.
         tab("Devices")
         ui.onNodeWithContentDescription("Settings").performClick()
+        val lock = hasContentDescription("App lock") and isToggleable()
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
+        fun pin() {
+            Thread.sleep(3_000)
+            shell("input text 1234")
+            shell("input keyevent 66")
+        }
+        ui.onNode(lock).performClick()
+        wait("Set up a screen lock on this phone first")
+        shell("locksettings set-pin 1234")
+        try {
+            ui.onNode(lock).performClick()
+            pin()
+            ui.waitUntil(20_000) { vm.state.value.lockOn }
+            shot("app-lock")
+            vm.lockAfter = 0
+            ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            wait("ER605 Manager is locked")
+            ui.onNodeWithText("Theme").assertDoesNotExist()
+            Thread.sleep(2_000)
+            shot("locked")
+            check(vm.state.value.locked)
+            pin()
+            ui.waitUntil(20_000) { !vm.state.value.locked }
+            ui.waitUntil(60_000) { vm.state.value.phase == Phase.Ready }
+            wait("Theme")
+            vm.lockAfter = 60_000
+            ui.onNode(lock).performClick()
+            pin()
+            ui.waitUntil(20_000) { !vm.state.value.lockOn }
+        } finally {
+            shell("locksettings clear --old 1234")
+        }
         ui.onNodeWithText("Dark").performScrollTo().performClick()
         shot("settings-dark")
         ui.onNodeWithContentDescription("Back").performClick()
@@ -371,6 +418,15 @@ class EndToEndTest {
         shot("more-dark")
 
         val model = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
+        fun back(limit: Long) = try {
+            ui.waitUntil(limit) { model.state.value.phase == Phase.Ready }
+        } catch (e: Throwable) {
+            val now = model.state.value
+            throw AssertionError(
+                "Still ${now.phase}, away ${now.away}, linked ${now.linked}, reconnecting ${now.reconnecting}, error ${now.error}, wifi " +
+                    String(shell("cmd wifi status")).take(300) + " routes " + String(shell("ip route show table all")).lines().filter { "default" in it }, e,
+            )
+        }
         // Off the network, every page but Settings makes way, and the app recovers without a tap.
         tab("Home")
         radios(false)
@@ -386,7 +442,7 @@ class EndToEndTest {
         } finally {
             radios(true)
         }
-        ui.waitUntil(120_000) { model.state.value.phase == Phase.Ready }
+        back(120_000)
         wait("Internet is on")
 
         // The phone drops off Wi-Fi while the router restarts.
@@ -400,7 +456,7 @@ class EndToEndTest {
         } finally {
             radios(true)
         }
-        ui.waitUntil(150_000) { model.state.value.phase == Phase.Ready }
+        back(150_000)
         wait("Internet is on")
         tab("More")
         model.askWhereToSave = false

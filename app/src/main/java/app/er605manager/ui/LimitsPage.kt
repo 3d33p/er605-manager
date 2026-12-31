@@ -65,7 +65,7 @@ fun LimitsPage(state: UiState, model: MainViewModel, adding: Boolean, onAddClose
         itemsIndexed(limits.list.map { it.copy(label = state.nameOf(it)) }) { i, limit ->
             ListRow(
                 limit.label, "↓ ${speed(limit.down)}   ↑ ${speed(limit.up)}" + if (limit.shared) "" else "\nFor each device", groupShape(i, limits.list.size),
-                if (limit.network) R.drawable.ic_network else R.drawable.ic_devices, Modifier.padding(bottom = 2.dp),
+                if (limit.network) R.drawable.ic_network else state.iconOf(state.macOf(limit)) ?: R.drawable.ic_devices, Modifier.padding(bottom = 2.dp),
                 highlighted = limits.on && limit.enabled, onClick = { editing = limit },
             ) { Switch(limit.enabled, { model.toggleLimit(limit, it) }, Modifier.semantics { contentDescription = "Limit ${limit.label}" }, enabled = ready) }
         }

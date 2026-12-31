@@ -68,7 +68,7 @@ fun BlockedPage(state: UiState, model: MainViewModel) {
         itemsIndexed(blocked, key = { _, d -> d.mac }) { i, d ->
             ListRow(
                 d.name, listOf(d.mac.replace('-', ':'), d.ip).filter { it.isNotEmpty() }.joinToString("\n"), groupShape(i, blocked.size),
-                R.drawable.ic_block, Modifier.padding(bottom = 2.dp), onClick = { editing = d },
+                state.iconOf(d.mac) ?: R.drawable.ic_block, Modifier.padding(bottom = 2.dp), onClick = { editing = d },
             ) {
                 TextButton({ model.unblock(d.listed!!, d.name) {} }, enabled = state.canEdit && !state.saving) {
                     Text(if (blocking.on && !blocking.allowList) "Unblock" else "Remove")

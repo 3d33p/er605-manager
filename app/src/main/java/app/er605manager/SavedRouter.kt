@@ -44,6 +44,15 @@ class SavedRouter(context: Context) {
         get() = texts("names")
         set(value) = saveTexts("names", value)
 
+    /** Icons chosen for devices, by MAC address. */
+    var icons: Map<String, String>
+        get() = texts("icons")
+        set(value) = saveTexts("icons", value)
+
+    var lock: Boolean
+        get() = prefs.getBoolean("lock", false)
+        set(value) = prefs.edit { putBoolean("lock", value) }
+
     /** The same for internet connections, by the router's id, such as WAN1. */
     var wanNames: Map<String, String>
         get() = texts("wan_names")

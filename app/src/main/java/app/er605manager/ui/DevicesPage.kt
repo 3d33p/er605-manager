@@ -70,20 +70,20 @@ fun DevicesPage(state: UiState, model: MainViewModel) {
         if (shown.isEmpty()) item {
             Empty(R.drawable.ic_devices, "No devices found", if (devices.isEmpty()) "Devices appear once the router gives them an address." else "Try another name or network.")
         }
-        group("Active leases (${leased.size})", leased, filtering) { editing = it }
-        group("Reserved, no active lease (${absent.size})", absent, filtering) { editing = it }
-        group("On the block list (${blocked.size})", blocked, filtering) { editing = it }
+        group("Active leases (${leased.size})", leased, filtering, state) { editing = it }
+        group("Reserved, no active lease (${absent.size})", absent, filtering, state) { editing = it }
+        group("On the block list (${blocked.size})", blocked, filtering, state) { editing = it }
     }
     editing?.let { DeviceSheet(it, state, model) { editing = null } }
 }
 
-private fun LazyListScope.group(title: String, devices: List<Device>, filtering: Boolean, onClick: (Device) -> Unit) {
+private fun LazyListScope.group(title: String, devices: List<Device>, filtering: Boolean, state: UiState, onClick: (Device) -> Unit) {
     if (devices.isEmpty()) return
     item { GroupTitle(title) }
     itemsIndexed(devices, key = { _, d -> "$title${d.mac}${d.ip}" }) { i, d ->
         ListRow(
             d.name, listOfNotNull(d.ip.ifEmpty { d.mac.replace('-', ':') }, d.lan?.label).joinToString("  ·  "), groupShape(i, devices.size),
-            if (d.listed != null && filtering) R.drawable.ic_block else if (d.reservation != null) R.drawable.ic_pin else R.drawable.ic_devices,
+            state.iconOf(d.mac) ?: if (d.listed != null && filtering) R.drawable.ic_block else usualIcon(d),
             Modifier.padding(bottom = 2.dp), highlighted = d.reservation != null, onClick = { onClick(d) },
         ) { if (d.listed != null && filtering) Pill("Blocked", false) else if (d.reservation != null) Pill("Reserved", true) }
     }
@@ -119,6 +119,7 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
             "Name", name, { if (it.length <= 50) name = it },
             hint = if (device.routerName != null) "Only in this app. Leave empty to use the router's name, ${device.routerName}" else "Only in this app",
         )
+        IconPicker(device, state, model)
         if (isPrivateMac(device.mac)) Text(
             "This device uses a private MAC address. If it changes to a new one, it shows up as a new device without this name.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

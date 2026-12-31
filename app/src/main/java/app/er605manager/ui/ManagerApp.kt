@@ -72,7 +72,7 @@ fun ManagerApp(model: MainViewModel) {
     var beforeSettings by rememberSaveable { mutableStateOf(Page.Home) }
     if (state.phase == Phase.SignIn) page = Page.Home
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        when (state.phase) {
+        if (state.locked) LockScreen(model) else when (state.phase) {
             Phase.SignIn -> SignInScreen(state, model)
             Phase.Connecting -> Waiting("Connecting to ${model.saved.host}")
             Phase.Restarting -> Waiting("Restarting the router", "This takes about two minutes. The internet and this app come back by themselves.", offWifi = !state.linked)
@@ -83,7 +83,7 @@ fun ManagerApp(model: MainViewModel) {
             }
         }
     }
-    state.trust?.let { TrustDialog(it, model::answerTrust) }
+    if (!state.locked) state.trust?.let { TrustDialog(it, model::answerTrust) }
 }
 
 @Composable

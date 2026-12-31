@@ -1,6 +1,7 @@
 package app.er605manager
 
 import android.app.Application
+import android.os.SystemClock
 import android.telephony.TelephonyManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,6 +85,9 @@ data class UiState(
     val devices: List<Device>? = null,
     /** Names given in the app, by MAC address. */
     val names: Map<String, String> = emptyMap(),
+    val icons: Map<String, String> = emptyMap(),
+    val lockOn: Boolean = false,
+    val locked: Boolean = false,
     val reservations: List<Reservation> = emptyList(),
     val forwards: List<Forward>? = null,
     val dhcp: List<Dhcp>? = null,
@@ -144,6 +149,10 @@ data class UiState(
 
     val namedDdns get() = ddns.map { it.copy(wan = wanLabel(it.wan)) }
 
+    /** Forgets everything about the router, but not what belongs to the app. */
+    fun signedOut(error: String? = null) =
+        UiState(theme = theme, site = site, names = names, icons = icons, lockOn = lockOn, locked = locked, ontOn = ontOn, onts = onts, error = error)
+
     /** The devices with the names given in the app. */
     val named: List<Device>? get() = devices?.map { d -> names[d.mac]?.let { d.copy(name = it, routerName = d.name) } ?: d }
 
@@ -154,6 +163,9 @@ data class UiState(
         return name?.takeIf { it.isNotEmpty() && it != UNNAMED }
     }
 
+    fun macOf(limit: SpeedLimit) = limit.target.takeIf { it.startsWith(LIMIT) }?.removePrefix(LIMIT)?.replace('_', '.')
+        ?.let { ip -> reservations.find { it.ip == ip }?.mac }
+
     /** A device's limit is tied to its address, which is part of the name the app gave the limit. */
     fun nameOf(limit: SpeedLimit): String =
         (if (limit.network || !limit.target.startsWith(LIMIT)) null else nameAt(limit.target.removePrefix(LIMIT).replace('_', '.'))) ?: limit.label
@@ -163,7 +175,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SignIn(val host: String, val user: String, val password: String, val remember: Boolean)
 
     val saved = SavedRouter(app)
-    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names, ontOn = saved.ontOn, onts = savedOnts()))
+    private val _state = MutableStateFlow(UiState(theme = saved.theme, site = saved.site ?: Site.of(country(app)), names = saved.names, icons = saved.icons, lockOn = saved.lock, locked = saved.lock, ontOn = saved.ontOn, onts = savedOnts()))
     val state = _state.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
@@ -177,7 +189,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var polling: Job? = null
     private var leaving: Job? = null
     private var retrying: Job? = null
+    private var noticing: Job? = null
     private var started = false
+    private var leftAt: Long? = null
+    internal var lockAfter = 60_000L
 
     /** A sign-in went out but its answer never came, so the router may count this phone as signed in. */
     private var lostSignIn = false
@@ -190,6 +205,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onStart() {
         started = true
         network.start { viewModelScope.launch { networkChanged() } }
+        val away = leftAt?.let { SystemClock.elapsedRealtime() - it }
+        leftAt = null
+        _state.update { if (it.lockOn && away != null && away >= lockAfter) it.copy(locked = true) else it }
+        if (!_state.value.locked) begin()
+    }
+
+    fun unlock() {
+        leftAt = null
+        _state.update { it.copy(locked = false) }
+        if (started) begin()
+    }
+
+    fun setLock(on: Boolean) {
+        saved.lock = on
+        _state.update { it.copy(lockOn = on) }
+    }
+
+    fun say(message: String) {
+        _messages.trySend(message)
+    }
+
+    private fun begin() {
         val phase = _state.value.phase
         // Still signed in, for example after a very quick switch. A second sign-in would be refused.
         if (client != null && phase == Phase.Ready) return startPolling()
@@ -199,6 +236,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The router allows one sign-in at a time, so leaving the app frees it for the web page. */
     fun onStop() {
         started = false
+        // Choosing where to save a backup can take a while, and locking then would lose it.
+        leftAt = SystemClock.elapsedRealtime().takeIf { _state.value.backup == null }
         polling?.cancel()
         retrying?.cancel()
         if (_state.value.phase == Phase.Restarting || _state.value.phase == Phase.Updating) return
@@ -212,7 +251,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun networkChanged() {
         val linked = network.onWifi || network.onVpn
         _state.update { it.copy(linked = linked) }
-        if (started && linked && _state.value.phase == Phase.Lost && _state.value.away) connect()
+        noticing?.cancel()
+        // Networks come back in a burst, so wait for it to settle and then try once.
+        noticing = viewModelScope.launch {
+            delay(1_000)
+            if (started && !_state.value.locked && linked && _state.value.phase == Phase.Lost && _state.value.away) connect()
+        }
     }
 
     private fun leave() {
@@ -252,12 +296,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.onts.keys.forEach { saved.saveOntPassword(it, null) }
         current = null
         leave()
-        _state.update { UiState(theme = it.theme, site = it.site, names = it.names, ontOn = it.ontOn, onts = it.onts) }
+        _state.update { it.signedOut() }
     }
 
     fun connect() {
         val login = current ?: return
-        connecting?.cancel()
+        val before = connecting
+        before?.cancel()
         polling?.cancel()
         retrying?.cancel()
         connecting = viewModelScope.launch {
@@ -267,6 +312,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else it.copy(phase = if (it.home != null) it.phase else Phase.Connecting, error = null)
             }
             try {
+                // The last try may be halfway through signing in, and its session has to be known to be closed.
+                before?.join()
                 leave()
                 leaving?.join()
                 open(login)
@@ -292,13 +339,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!resumed) {
             saved.session = null
             router = RouterClient(login.host, pin, network::open)
-            try {
-                router.signIn(login.user, login.password)
-            } catch (e: RouterException.Unreachable) {
-                lostSignIn = true
-                throw e
+            // Even if this try is called off now, a session the router opens must not be forgotten.
+            withContext(NonCancellable) {
+                try {
+                    router.signIn(login.user, login.password)
+                } catch (e: RouterException.Unreachable) {
+                    lostSignIn = true
+                    throw e
+                }
+                lostSignIn = false
+                client = router
+                saved.session = router.session
             }
-            lostSignIn = false
         }
         client = router
         saved.session = router.session
@@ -350,7 +402,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
-                _state.update { UiState(theme = it.theme, site = it.site, names = it.names, ontOn = it.ontOn, onts = it.onts, error = e.message) }
+                _state.update { it.signedOut(e.message) }
             }
             is RouterException.Unreachable -> {
                 // A first sign-in stays on the form, since the address may be wrong.
@@ -507,6 +559,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saved.wanNames = names
         _state.update { it.copy(home = it.home?.named(names)) }
         _messages.trySend(if (wan.id in names) "Named $new" else "Using the router's name")
+    }
+
+    fun setIcon(mac: String, icon: String?) {
+        saved.icons = if (icon == null) saved.icons - mac else saved.icons + (mac to icon)
+        _state.update { it.copy(icons = saved.icons) }
     }
 
     fun reserve(old: Reservation?, mac: String, ip: String, note: String, lan: String, onDone: () -> Unit) =
