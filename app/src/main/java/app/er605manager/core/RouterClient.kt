@@ -4,6 +4,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.math.BigInteger
 import java.net.URL
+import java.net.URLConnection
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -55,7 +56,9 @@ sealed class RouterException(message: String) : IOException(message) {
  * The router signs its own certificate, so instead of asking a certificate authority the app
  * remembers the one it saw first ([pin]) and refuses to talk to anything else.
  */
-class RouterClient(private val host: String, private val pin: String?) {
+class RouterClient(
+    private val host: String, private val pin: String?, private val open: (URL) -> URLConnection = URL::openConnection,
+) {
     private val lock = Mutex()
     private var token = ""
     private var cookie: String? = null
@@ -177,7 +180,7 @@ class RouterClient(private val host: String, private val pin: String?) {
     private fun exchange(
         path: String, form: String, type: String, length: Int, readTimeout: Int, write: (OutputStream) -> Unit,
     ): Answer {
-        val c = URL("https://$host/cgi-bin/luci/;stok=$token/$path?form=$form").openConnection() as HttpsURLConnection
+        val c = open(URL("https://$host/cgi-bin/luci/;stok=$token/$path?form=$form")) as HttpsURLConnection
         try {
             c.sslSocketFactory = sockets
             // The pin already proves which router this is; its certificate doesn't name the address.

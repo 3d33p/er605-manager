@@ -75,8 +75,8 @@ fun ManagerApp(model: MainViewModel) {
         when (state.phase) {
             Phase.SignIn -> SignInScreen(state, model)
             Phase.Connecting -> Waiting("Connecting to ${model.saved.host}")
-            Phase.Restarting -> Waiting("Restarting the router", "This takes about two minutes. The internet and this app come back by themselves.")
-            Phase.Updating -> Updating(state.upload)
+            Phase.Restarting -> Waiting("Restarting the router", "This takes about two minutes. The internet and this app come back by themselves.", offWifi = !state.linked)
+            Phase.Updating -> Updating(state.upload, offWifi = !state.linked)
             Phase.Ready, Phase.Lost -> Main(state, model, page, beforeSettings) {
                 if (it == Page.Settings) beforeSettings = page
                 page = it
@@ -87,7 +87,7 @@ fun ManagerApp(model: MainViewModel) {
 }
 
 @Composable
-private fun Updating(upload: Float?) {
+private fun Updating(upload: Float?, offWifi: Boolean) {
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true
@@ -106,17 +106,52 @@ private fun Updating(upload: Float?) {
             "Don't unplug the router. It restarts by itself, and this takes about four minutes.",
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
         )
+        if (offWifi) OffWifi()
     }
 }
 
 @Composable
-private fun Waiting(title: String, text: String? = null) {
+private fun Waiting(title: String, text: String? = null, offWifi: Boolean = false) {
     Column(
         Modifier.fillMaxSize().padding(40.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
         LoadingIndicator(Modifier.size(72.dp))
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         if (text != null) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        if (offWifi) OffWifi()
+    }
+}
+
+/** Android lets only the person reconnect Wi-Fi, so the most the app can do is bring up the switch. */
+@Composable
+private fun OffWifi() {
+    Text("Your phone has left Wi-Fi. Reconnect to your home Wi-Fi, and the app carries on from there.", textAlign = TextAlign.Center)
+    WifiButton()
+}
+
+@Composable
+private fun WifiButton() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    FilledTonalButton({
+        runCatching { context.startActivity(android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI)) }
+            .onFailure { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) } }
+    }) { Text("Choose Wi-Fi") }
+}
+
+/** Takes the place of every page but Settings, because old readings would pass for current ones. */
+@Composable
+private fun Away(state: UiState, model: MainViewModel) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+    ) {
+        AppIcon(R.drawable.ic_wifi_off, modifier = Modifier.size(56.dp))
+        Text("Can't reach your router", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text(state.error.orEmpty(), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, textAlign = TextAlign.Center)
+        Text("The app keeps trying by itself.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            WifiButton()
+            Button(model::connect, enabled = !state.reconnecting) { Text(if (state.reconnecting) "Trying" else "Try now") }
+        }
     }
 }
 
@@ -235,10 +270,13 @@ private fun Main(state: UiState, model: MainViewModel, page: Page, beforeSetting
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            if (state.phase == Phase.Lost) Box(Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp)) {
-                ErrorCard(state.error.orEmpty()) { FilledTonalButton(model::connect) { Text("Retry") } }
+            val away = state.phase == Phase.Lost && state.away
+            if (state.phase == Phase.Lost && !away) Box(Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp)) {
+                ErrorCard(state.error.orEmpty()) {
+                    FilledTonalButton(model::connect, enabled = !state.reconnecting) { Text(if (state.reconnecting) "Trying" else "Retry") }
+                }
             }
-            when (page) {
+            if (away && page != Page.Settings) Away(state, model) else when (page) {
                 Page.Home -> HomePage(state, model, { open(Page.Network) }) { open(Page.Firmware) }
                 Page.Devices -> DevicesPage(state, model)
                 Page.Ports -> PortsPage(state, model, adding) { adding = false }

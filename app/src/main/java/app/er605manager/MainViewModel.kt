@@ -60,6 +60,12 @@ data class UiState(
     val phase: Phase = Phase.SignIn,
     val theme: Theme = Theme.System,
     val error: String? = null,
+    /** The router can't be reached from the network the phone is on. */
+    val away: Boolean = false,
+    /** Trying again after losing the router. [error] still says what went wrong last time. */
+    val reconnecting: Boolean = false,
+    /** On Wi-Fi or a VPN, so there may be a way to the router. */
+    val linked: Boolean = true,
     val trust: TrustQuestion? = null,
     val refreshing: Boolean = false,
     val saving: Boolean = false,
@@ -161,12 +167,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var connecting: Job? = null
     private var polling: Job? = null
     private var leaving: Job? = null
+    private var retrying: Job? = null
+    private var started = false
+
+    /** A sign-in went out but its answer never came, so the router may count this phone as signed in. */
+    private var lostSignIn = false
+    private val network = HomeNetwork(app)
 
     init {
         saved.password()?.let { current = SignIn(saved.host, saved.user, it, true) }
     }
 
     fun onStart() {
+        started = true
+        network.start { viewModelScope.launch { networkChanged() } }
         val phase = _state.value.phase
         // Still signed in, for example after a very quick switch. A second sign-in would be refused.
         if (client != null && phase == Phase.Ready) return startPolling()
@@ -175,10 +189,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The router allows one sign-in at a time, so leaving the app frees it for the web page. */
     fun onStop() {
+        started = false
         polling?.cancel()
+        retrying?.cancel()
         if (_state.value.phase == Phase.Restarting || _state.value.phase == Phase.Updating) return
         connecting?.cancel()
         leave()
+        network.stop()
+    }
+
+    override fun onCleared() = network.stop()
+
+    private fun networkChanged() {
+        val linked = network.onWifi || network.onVpn
+        _state.update { it.copy(linked = linked) }
+        if (started && linked && _state.value.phase == Phase.Lost && _state.value.away) connect()
     }
 
     private fun leave() {
@@ -225,8 +250,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val login = current ?: return
         connecting?.cancel()
         polling?.cancel()
+        retrying?.cancel()
         connecting = viewModelScope.launch {
-            _state.update { it.copy(phase = if (it.home != null) it.phase else Phase.Connecting, error = null) }
+            _state.update {
+                // Keeps what's on the screen, with its message, until this try has an answer.
+                if (it.phase == Phase.Lost) it.copy(reconnecting = true)
+                else it.copy(phase = if (it.home != null) it.phase else Phase.Connecting, error = null)
+            }
             try {
                 leave()
                 leaving?.join()
@@ -238,7 +268,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun open(login: SignIn) {
-        var router = RouterClient(login.host, pin)
+        var router = RouterClient(login.host, pin, network::open)
         val earlier = saved.session
         val resumed = earlier != null && login.host == saved.host && try {
             router.resume(earlier)
@@ -252,8 +282,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!resumed) {
             saved.session = null
-            router = RouterClient(login.host, pin)
-            router.signIn(login.user, login.password)
+            router = RouterClient(login.host, pin, network::open)
+            try {
+                router.signIn(login.user, login.password)
+            } catch (e: RouterException.Unreachable) {
+                lostSignIn = true
+                throw e
+            }
+            lostSignIn = false
         }
         client = router
         saved.session = router.session
@@ -261,7 +297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val about = Parse.about(router.read("admin/firmware", "upgrade"))
         val home = readHome(router)
         _state.update { it.copy(
-                phase = Phase.Ready, home = home, about = about, error = null,
+                phase = Phase.Ready, home = home, about = about, error = null, away = false, reconnecting = false,
                 update = it.update.takeIf { _ -> it.about == about },
                 download = it.download.takeIf { _ -> it.about == about },
             ) }
@@ -300,16 +336,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         polling?.cancel()
         when (e) {
             is RouterException.UnknownCertificate ->
-                _state.update { it.copy(trust = TrustQuestion(e.pin, changed = pin != null), error = null) }
+                _state.update { it.copy(trust = TrustQuestion(e.pin, changed = pin != null), error = null, away = false, reconnecting = false) }
             // Trying a refused password again could lock the router, so ask for it instead.
             is RouterException.SignInRefused, is RouterException.Locked -> {
                 saved.forgetPassword()
                 current = null
                 _state.update { UiState(theme = it.theme, site = it.site, names = it.names, ontOn = it.ontOn, onts = it.onts, error = e.message) }
             }
-            else -> _state.update {
-                it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.")
+            is RouterException.Unreachable -> {
+                // A first sign-in stays on the form, since the address may be wrong.
+                val known = _state.value.home != null || saved.password() != null
+                _state.update { it.copy(phase = if (known) Phase.Lost else Phase.SignIn, error = whyAway(), away = known, reconnecting = false) }
+                if (known) tryLater()
             }
+            is RouterException.InUse if lostSignIn -> {
+                _state.update { it.copy(
+                    phase = Phase.Lost, away = false, reconnecting = false,
+                    error = "The router still counts this phone's last sign-in as open. It closes by itself after a few minutes, and the app keeps trying.",
+                ) }
+                tryLater()
+            }
+            else -> _state.update {
+                it.copy(phase = if (it.home == null) Phase.SignIn else Phase.Lost, error = e.message ?: "Something went wrong.", away = false, reconnecting = false)
+            }
+        }
+    }
+
+    private fun tryLater() {
+        retrying?.cancel()
+        if (started) retrying = viewModelScope.launch {
+            delay(15_000)
+            connect()
+        }
+    }
+
+    private fun whyAway(): String {
+        val host = current?.host ?: saved.host
+        return when {
+            network.onVpn -> "Your VPN is on, but the router at $host doesn't answer through it."
+            network.onWifi -> "The router at $host doesn't answer on this Wi-Fi. Guest networks are usually kept apart from it, so switch to your main Wi-Fi."
+            else -> "You're not on Wi-Fi. Connect to your home Wi-Fi, or turn on your VPN to reach the router at $host."
         }
     }
 
@@ -691,7 +757,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (password == null) return set { it.copy(problem = "Enter this ONT's password in Settings.", triedAt = now) }
         set { it.copy(busy = true, triedAt = now) }
         viewModelScope.launch {
-            val client = OntClient(setup.host)
+            val client = OntClient(setup.host, network::socket)
             val result = withContext(Dispatchers.IO) { runCatching { client.read(password, takeOver || saved.ontOpen(wan)) } }
             if (_state.value.onts[wan]?.setup != setup) return@launch
             saved.setOntOpen(wan, !client.signedOut)
@@ -814,6 +880,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (now == checked.release.firmware) "The router now runs ${now.version}"
                 else "The router is back, but still on ${now?.version}. The update didn't install.",
             )
+            if (!started) onStop()
         }
     }
 
@@ -833,6 +900,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(phase = Phase.Restarting) }
             comeBack(login, restartTime)
+            // It may have come back while the app was in the background, where it doesn't stay signed in.
+            if (!started) onStop()
         }
     }
 
@@ -847,6 +916,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: RouterException.Unreachable) {
                 delay(5_000)
             } catch (_: RouterException.Unexpected) {
+                delay(5_000)
+            } catch (e: RouterException.InUse) {
+                if (!lostSignIn) return fail(e)
                 delay(5_000)
             } catch (e: Exception) {
                 return fail(e)

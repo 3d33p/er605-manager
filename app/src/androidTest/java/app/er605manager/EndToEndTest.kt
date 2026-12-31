@@ -29,10 +29,20 @@ class EndToEndTest {
     private fun type(label: String, value: String) =
         ui.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextReplacement(value)
 
+    private fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
+    ).use { it.readBytes() }
+
+    private fun radios(on: Boolean) = listOf("wifi", "data").forEach { shell("svc $it ${if (on) "enable" else "disable"}") }
+
     @Test fun wholeApp() {
         // A tap could land on a message bar that's covering the button.
-        fun press(label: String) = ui.onNode(hasText(label) and hasClickAction()).assertIsEnabled().performScrollTo()
-            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        fun press(label: String) {
+            val button = hasText(label) and hasClickAction()
+            // Buttons are off while a change is being saved.
+            ui.waitUntilAtLeastOneExists(button and isEnabled(), 20_000)
+            ui.onNode(button).performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
         shot("sign-in")
         type("Router address", "10.0.2.2:8443")
         type("Password", "wrong")
@@ -356,6 +366,38 @@ class EndToEndTest {
         shot("more-dark")
 
         val model = androidx.lifecycle.ViewModelProvider(ui.activity)[MainViewModel::class.java]
+        // Off the network, every page but Settings makes way, and the app recovers without a tap.
+        tab("Home")
+        radios(false)
+        try {
+            wait("You're not on Wi-Fi")
+            ui.onNodeWithText("Internet is on").assertDoesNotExist()
+            shot("away")
+            ui.onNode(hasText("Try now") and hasClickAction()).performClick()
+            wait("You're not on Wi-Fi")
+            ui.onNodeWithContentDescription("Settings").performClick()
+            wait("Fibre ONTs")
+            ui.onNodeWithContentDescription("Back").performClick()
+        } finally {
+            radios(true)
+        }
+        ui.waitUntil(120_000) { model.state.value.phase == Phase.Ready }
+        wait("Internet is on")
+
+        // The phone drops off Wi-Fi while the router restarts.
+        model.restartTime = 12_000
+        ui.runOnUiThread { model.reboot() }
+        wait("Restarting the router")
+        radios(false)
+        try {
+            wait("Your phone has left Wi-Fi")
+            shot("restart-off-wifi")
+        } finally {
+            radios(true)
+        }
+        ui.waitUntil(150_000) { model.state.value.phase == Phase.Ready }
+        wait("Internet is on")
+        tab("More")
         model.askWhereToSave = false
         model.installTime = 1_000
         val title = "ER605(UN)_V2.30_2.4.11 Build 20261112"

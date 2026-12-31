@@ -95,7 +95,7 @@ sealed class OntException(message: String) : IOException(message) {
  * Reads a TP-Link XZ000-G7 the way its own status page does. The ONT has no encryption at all, so this
  * uses a bare socket: allowing plain HTTP for the whole app just for this would weaken everything else.
  */
-class OntClient(address: String) {
+class OntClient(address: String, private val socket: () -> Socket = ::Socket) {
     private val host = address.substringBefore(':')
     private val port = address.substringAfter(':', "80").toInt()
     private val cookies = LinkedHashMap<String, String>()
@@ -154,7 +154,7 @@ class OntClient(address: String) {
         put("oid", oid)
     }.toString() + "\r\n")
 
-    private fun request(method: String, path: String, body: String = ""): String = Socket().use { socket ->
+    private fun request(method: String, path: String, body: String = ""): String = socket().use { socket ->
         socket.connect(InetSocketAddress(host, port), 5_000)
         socket.soTimeout = 10_000
         val bytes = body.toByteArray()

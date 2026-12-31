@@ -158,7 +158,7 @@ def form_parts(kind, body):
 
 
 class Router(http.server.BaseHTTPRequestHandler):
-    session = None
+    session, used = None, 0
 
     def log_message(self, *args):
         pass
@@ -213,16 +213,18 @@ class Router(http.server.BaseHTTPRequestHandler):
         if page == "login?form=login":
             if method == "get":
                 return self.ok({"password": ["%x" % N, "10001"]})
-            if Router.session:
+            # A session nobody uses closes by itself, though the real one takes longer.
+            if Router.session and time.time() - Router.used < 20:
                 return self.reply({"error_code": "710", "result": {"logined_ip": "192.168.0.50"}})
             plain = pow(int(params["password"], 16), D, N).to_bytes((N.bit_length() + 7) // 8, "big").rstrip(b"\0").decode()
             secret, _, up = plain.rpartition("_")
             if (params["username"], secret) != (USER, PASSWORD) or abs(int(up) - (time.time() - BOOT)) > 30:
                 return self.reply({"error_code": "700"})
-            Router.session = "t%d" % time.time_ns()
+            Router.session, Router.used = "t%d" % time.time_ns(), time.time()
             return self.ok({"stok": Router.session})
         if not token or token != Router.session:
             return self.reply("Forbidden", 403)
+        Router.used = time.time()
         if page == "admin/system?form=logout":
             Router.session = None
             return self.ok()
