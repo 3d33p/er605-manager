@@ -165,6 +165,22 @@ class CoreTest {
         assertEquals(1440L, state.leaseMinutes(devices[0]))
     }
 
+    @Test fun savesTheRouterNameWhenItDiffers() {
+        fun device(shown: String, note: String, inApp: Boolean = true) = Device(
+            shown, "192.168.1.36", "02-00-00-00-00-01", null, "1 h",
+            Parse.reservations(json("""[{"id":"7","mac":"02-00-00-00-00-01","ip":"192.168.1.36","note":"$note"}]"""))[0], routerName = note.takeIf { inApp },
+        )
+        assertEquals("Front_4_Switch", device("Front 4 Switch", "Front%204%20Switch").noteFor("Front 4 Switch"))
+        assertEquals("Front_4_Switch", device("Front 4 Switch", "wlan0").noteFor("Front 4 Switch"))
+        assertEquals("Front_4_Switch", device("Front 4 Switch", "").noteFor("Front 4 Switch"))
+        assertNull(device("Front 4 Switch", "Front_4_Switch").noteFor("Front 4 Switch"))
+        assertNull(device("Front 4 Switch", "wlan0").noteFor(""))
+        assertNull(device("Tapo C210", "Tapo%20C210", inApp = false).noteFor("Tapo C210"))
+        assertEquals("Gate", device("Tapo C210", "Tapo%20C210", inApp = false).noteFor("Gate"))
+        assertNull(device("Gate", "Tapo%20C210").noteFor("Tapo C210"))
+        assertNull(device("Gate", "wlan0").copy(reservation = null).noteFor("Gate 2"))
+    }
+
     @Test fun speedsConvertBothWays() {
         assertEquals(2500, kbps("2.5"))
         assertEquals("2.5", mbps(2500))

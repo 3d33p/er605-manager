@@ -97,8 +97,9 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
     var ip by remember { mutableStateOf(old?.ip ?: device.ip) }
     val renamed = name.trim() != device.name.takeIf { it != UNNAMED }.orEmpty()
     // The router only keeps names for reserved devices, and one from the app has to be written its way.
-    val note = routerNote(name)
-    val writes = old != null && lan != null && note.isNotEmpty() && note != old.note && name.trim() != old.note && (renamed || device.routerName != null)
+    val change = if (lan == null) null else device.noteFor(name)
+    val note = change ?: routerNote(name)
+    val writes = change != null
     val taken = state.reservations.any { it.ip == ip && it.mac != device.mac }
     val error = when {
         lan == null -> "This address isn't on a known network"
@@ -124,8 +125,8 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
         Field(
             "Name", name, { if (it.length <= 50) name = it },
             hint = when {
-                writes -> "Save also names it $note on the router"
-                old != null && device.routerName != null -> "The router calls it ${old.note.ifEmpty { "nothing yet" }}. Leave empty to use the router's name"
+                writes -> if (old?.note.isNullOrEmpty()) "Save also names it $note on the router" else "On the router it's ${old?.note}. Save changes that to $note"
+                old != null && device.routerName != null -> "On the router it's ${old.note}. Leave empty to use that name here too"
                 old != null -> "Saved in this app and on the router"
                 renamed && lan != null && note.isNotEmpty() -> "Reserve also names it $note on the router. Save name keeps it in this app"
                 device.routerName != null -> "Only in this app. Leave empty to use the router's name, ${device.routerName}"
@@ -145,6 +146,7 @@ fun DeviceSheet(device: Device, state: UiState, model: MainViewModel, onClose: (
             Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) { Text("Save name") }
         Detail("MAC address", device.mac.replace('-', ':'))
+        Detail("Calls itself", device.ownName)
         BlockControl(device, state, model, onClose)
         if (lan == null) return@EditSheet
         Detail("Network", lan.label)

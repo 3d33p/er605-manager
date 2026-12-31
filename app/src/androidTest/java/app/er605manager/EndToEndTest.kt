@@ -40,11 +40,16 @@ class EndToEndTest {
         fun press(label: String) {
             val button = hasText(label) and hasClickAction()
             // Buttons are off while a change is being saved.
-            ui.waitUntilAtLeastOneExists(button and isEnabled(), 20_000)
-            // Scrolling can redraw a list's row, so the button is looked up again before the tap.
-            ui.onNode(button).performScrollTo()
+            // A list only holds the rows on the screen, and a closing keyboard moves them, so this scrolls again like a person would.
+            fun there() = ui.onAllNodes(button and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            fun find() = ui.waitUntil(20_000) {
+                if (!there()) runCatching { ui.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(button) }
+                there()
+            }
+            find()
+            runCatching { ui.onNode(button).performScrollTo() }
             ui.waitForIdle()
-            ui.waitUntilAtLeastOneExists(button and isEnabled(), 20_000)
+            find()
             ui.onNode(button).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         shot("sign-in")
@@ -108,11 +113,12 @@ class EndToEndTest {
         shot("device-icons")
         press("Porch camera")
         type("Name", "Front door ₹")
-        wait("Save also names it Front_door on the router")
+        wait("Save changes that to Front_door")
         press("Save")
         wait("Saved on the router as Front_door")
         press("Front door ₹")
-        wait("The router calls it Front_door")
+        wait("On the router it's Front_door")
+        wait("Calls itself")
         shot("reserved-device")
         androidx.test.espresso.Espresso.pressBack()
         ui.waitForIdle()

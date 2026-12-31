@@ -52,7 +52,21 @@ data class Device(
     /** What the router calls it, when [name] was given in the app. */
     val routerName: String? = null,
     val leaseSeconds: Long? = null,
-)
+    /** What the device calls itself when it asks for an address. Nothing on the router can change it. */
+    val ownName: String = "",
+) {
+    /**
+     * What saving [typed] should write on the router, or null when it needn't change. A name that was only ever
+     * on the router is left alone, and so is one that's typed back to exactly what the router has.
+     */
+    fun noteFor(typed: String): String? {
+        val old = reservation ?: return null
+        val renamed = typed.trim() != name.takeIf { it != UNNAMED }.orEmpty()
+        val wanted = routerNote(typed)
+        val fromApp = if (renamed) typed.trim() != old.note else routerName != null
+        return wanted.takeIf { it.isNotEmpty() && it != old.note && fromApp }
+    }
+}
 
 data class Dhcp(
     override val raw: JsonObject, override val index: Int,
@@ -254,6 +268,7 @@ object Parse {
                 name = saved?.note?.ifEmpty { null } ?: unescapeNote(o.text("name")).ifEmpty { UNNAMED },
                 ip = o.text("ipaddr"), mac = mac, lan = lans.find { inSubnet(o.text("ipaddr"), it.ip, it.mask) },
                 leaseLeft = shortLease(o.text("leasetime")), reservation = saved, leaseSeconds = leaseSeconds(o.text("leasetime")),
+                ownName = unescapeNote(o.text("name")),
             )
         }
         val seen = leased.mapTo(HashSet()) { it.mac }
